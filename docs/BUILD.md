@@ -39,8 +39,8 @@ an existing installation.
 
 ## GitHub Actions
 
+The workflows in this repository run on manual dispatch.
 Open **Actions → Android CI → Run workflow** to build the Full debug APK and run the JVM tests.
-The workflow also runs for Android changes in pull requests to `main` and pushes to `main`.
 After a successful run, download `noop-full-debug` from **Artifacts** and extract
 `app-full-debug.apk`.
 

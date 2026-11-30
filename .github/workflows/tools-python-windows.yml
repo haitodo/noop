@@ -1,31 +1,7 @@
-# The Windows leg of the Tools/ Python suites, split out of tools-python.yml so each trigger states
-# something true.
-#
-# `Tools/linux-capture` is run a second time under legacy Windows console encodings, which is what
-# catches an implicit file encoding or a console write that only fails off UTF-8. It is the same 200+
-# tests, on a runner billed at twice a Linux minute.
-#
-# Path-filtered, and here that is correct: this job runs ONLY the tests under Tools/linux-capture, and
-# those read nothing outside their own package. That is what separates it from the Linux leg, which also
-# runs the core Tools/ suites, and those DO assert on app and package source (test_home_i18n.py reads
-# TodayScreen.kt and Android string resources). A filter on the shared workflow silenced
-# both; this one is scoped to the job it was ever meant for.
-#
-# If a test that reads product source is ever added under Tools/linux-capture, this filter becomes wrong
-# in the same way. Put such a test in Tools/ instead, where the unfiltered leg runs it.
+# Runs the Tools/linux-capture suite under legacy Windows console encodings to catch encoding bugs.
 name: Tools Python CI (Windows)
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'Tools/linux-capture/**'
-      - '.github/workflows/tools-python-windows.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'Tools/linux-capture/**'
-      - '.github/workflows/tools-python-windows.yml'
   workflow_dispatch:
 
 concurrency:

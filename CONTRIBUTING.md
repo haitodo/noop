@@ -11,9 +11,11 @@ with JDK 17 and Android SDK Platform 35. On Windows, use `.\gradlew.bat`. The fu
 
 ## Checks
 
-- Android CI assembles the Full debug APK and runs JVM tests for changes under `android/`.
+Open **Actions**, select a workflow, and choose **Run workflow** for the branch to check.
+
+- Android CI assembles the Full debug APK and runs JVM tests.
 - Source Hygiene checks Kotlin doc comments and the protocol documentation.
-- i18n Coverage checks new localization regressions on PRs and pushes to main.
+- i18n Coverage checks for localization regressions against the previous commit.
 - Tools Python CI checks the tooling and Android source contracts. The Windows leg covers capture tooling.
 
 Use existing design tokens and test fixtures. Describe the change and how it was verified.

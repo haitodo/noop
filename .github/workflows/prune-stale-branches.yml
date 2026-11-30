@@ -7,22 +7,13 @@
 #
 # An August 2026 sweep found the scale of that: 80 branches, 75 of them dead — 3 from closed-unmerged
 # PRs and 72 working branches from a three-week stretch in June/July that had never been opened as a
-# PR at all. Doing it by hand took an afternoon and a 164 MB recovery bundle. This runs it weekly.
+# PR at all. Doing it by hand took an afternoon and a 164 MB recovery bundle.
 #
-# The scheduled run deliberately handles ONLY the safe categories: merged PRs whose branch survived,
-# and PRs closed unmerged a fortnight ago. It does NOT prune branches that never had a PR — that
-# category cannot be distinguished from someone's long-running private branch, so it stays a manual
-# decision behind the `prune_orphans` dispatch input. Manual runs default to a dry run.
-#
-# Pure Python + the REST API: no checkout of the work tree is needed beyond Tools/, and it runs in
-# seconds on ubuntu-latest, independent of the disabled-by-default compile workflows.
+# Runs default to a dry run and consider branches of merged PRs and PRs closed unmerged at least
+# two weeks ago. Use the `prune_orphans` input to include branches that never had a PR.
 name: Prune stale branches
 
 on:
-  schedule:
-    # Mondays, 04:17 UTC. Off the hour because everything else on GitHub runs on the hour and
-    # scheduled jobs are queued, not guaranteed, when the minute is busy.
-    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -72,9 +63,8 @@ jobs:
       - name: Prune
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # A scheduled run always executes; a manual one honours the dry_run checkbox.
-          EXECUTE: ${{ (github.event_name == 'schedule' || inputs.dry_run == false) && '--execute' || '' }}
-          ORPHANS: ${{ (github.event_name == 'workflow_dispatch' && inputs.prune_orphans) && '--prune-orphans' || '' }}
+          EXECUTE: ${{ github.event.inputs.dry_run == 'false' && '--execute' || '' }}
+          ORPHANS: ${{ inputs.prune_orphans && '--prune-orphans' || '' }}
           ORPHAN_DAYS: ${{ inputs.orphan_days || '90' }}
         run: |
           python3 Tools/prune-stale-branches.py \

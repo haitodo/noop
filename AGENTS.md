@@ -48,10 +48,9 @@ branch switch use `--no-build-cache --rerun-tasks` to discard stale Room/KSP out
 runs the debug build and JVM tests. Validate Bluetooth behavior on hardware when the BLE,
 offload or live-HR path changes.
 
-The Python tools suites run on every PR and main push because their tests read Android code and
-docs. Keep CI triggers aligned with the files each gate reads. Treat an absent or incomplete check
-roster as pending. The Kotlin doc-comment linter uses a per-file allowance, so a new detached
-comment can report against a different existing line.
+Start GitHub Actions workflows manually. The Python tools suites also read Android code and docs.
+Treat an absent or incomplete check roster as pending. The Kotlin doc-comment linter uses a
+per-file allowance, so a new detached comment can report against a different existing line.
 
 ## Contributions
 

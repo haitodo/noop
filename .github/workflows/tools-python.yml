@@ -1,11 +1,7 @@
-# Run on every PR and push to main because these tests also read Android source and docs.
+# Runs the Tools Python suites, including checks against Android source and docs.
 name: Tools Python CI
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -44,8 +40,8 @@ jobs:
           fi
         working-directory: Tools/linux-capture
 
-      # #2587: this contract reads Android product source. Run it on every PR and
-      # main push, with its own floor so moving or renaming the test cannot silently skip it.
+      # The R-R preservation contract from #2587 reads Android source. Its own count floor catches
+      # accidental skips if the test moves or is renamed.
       - name: Run legacy R-R preservation contract
         run: |
           set -o pipefail

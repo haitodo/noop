@@ -72,8 +72,7 @@ Run the relevant Gradle tasks before submitting. Keep protocol cases in
 fixtures sanitized. The Kotlin linter's count-based baseline may report old locations
 when a new edit detaches a comment. Check the doc block above the changed declaration.
 
-See the [CI check list](../CONTRIBUTING.md#checks). Keep source-dependent Python suites
-unfiltered so the change that introduces a regression triggers its own check.
+See the [CI check list](../CONTRIBUTING.md#checks) for the available manual workflows.
 
 ## Commit and PR conventions
 

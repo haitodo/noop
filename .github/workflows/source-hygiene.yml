@@ -2,12 +2,7 @@
 name: Source Hygiene
 
 on:
-  pull_request:
-    branches: [main]
-  # Audit main itself too, not just PRs into it — a release pushes straight to main with no PR, so a
-  # PR-only trigger would let a regression land unaudited. Same reasoning as i18n-coverage.yml.
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: source-hygiene-${{ github.ref }}
@@ -28,15 +23,12 @@ jobs:
         run: python3 Tools/doc_comment_lint.py
 
       # The constructed arithmetic examples that docs/PROTOCOL_SENSORS.md and PROTOCOL_ECG.md tell
-      # readers to run. Stdlib-only and finishes in well under a second, so it rides along in this
-      # already-running job on every PR rather than behind a docs/** filter, which would need a
-      # workflow or runner of its own. Fails on any assertion, so a doc edit cannot break it silently.
+      # readers to run. The check uses the standard library and fails on any assertion.
       - name: Protocol doc examples (arithmetic check)
         run: python3 docs/protocol-examples/validate_examples.py
 
       # docs/PROTOCOL_IMPLEMENTATION.md names client code as file plus symbol, without line numbers.
       # Those references rot silently when code moves or is renamed: nobody re-reads the documentation
-      # during a Kotlin rename. The stdlib-only existence check covers both file and symbol in under a
-      # second, so it runs beside the validator on every PR rather than behind a docs/** filter.
+      # during a Kotlin rename. The existence check covers both files and symbols.
       - name: Protocol doc source references (existence check)
         run: python3 docs/protocol-examples/check_source_references.py

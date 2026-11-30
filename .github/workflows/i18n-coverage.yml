@@ -1,11 +1,8 @@
-# Catches new Android translation gaps and unlocalized UI strings on PRs and main.
+# Catches new Android translation gaps and unlocalized UI strings.
 name: i18n Coverage
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: i18n-coverage-${{ github.ref }}
@@ -20,27 +17,5 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Compare with the PR base or the tip before a push so regressions are attributed correctly.
-      - name: Resolve the base to diff against
-        id: base
-        run: |
-          set -euo pipefail
-          if [ -n "${{ github.base_ref }}" ]; then
-            base="origin/${{ github.base_ref }}"          # pull_request: the branch it targets
-          else
-            before="${{ github.event.before }}"           # push: the tip before this push
-            # All-zeros on a branch's first push, and absent for a manual run. Neither can be
-            # diffed, so fall back to the parent: still a real comparison, just narrower.
-            if [ -n "$before" ] \
-               && [ "$before" != "0000000000000000000000000000000000000000" ] \
-               && git cat-file -e "$before^{commit}" 2>/dev/null; then
-              base="$before"
-            else
-              base="HEAD~1"
-            fi
-          fi
-          echo "ref=$base" >> "$GITHUB_OUTPUT"
-          echo "diffing against $base"
-
       - name: i18n audit (regression gate)
-        run: python3 Tools/i18n_audit.py --ci "${{ steps.base.outputs.ref }}"
+        run: python3 Tools/i18n_audit.py --ci HEAD~1
