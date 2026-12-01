@@ -1,7 +1,9 @@
 package com.noop.ui
 
 import org.json.JSONArray
+import com.noop.analytics.SleepStageTotals
 import com.noop.analytics.SleepStageVocabulary
+import com.noop.data.SleepSession
 
 /** One persisted per-epoch stage segment (wall-clock unix seconds). */
 internal data class PersistedSegment(val start: Long, val end: Long, val stage: String)
@@ -14,7 +16,7 @@ internal data class PersistedSegment(val start: Long, val end: Long, val stage: 
  * malformed input, so callers keep the synthesized fallback. Pure + unit-tested
  * (see SleepStageSegmentsTest).
  */
-internal fun parsePersistedSegments(json: String?): List<PersistedSegment>? {
+internal fun parsePersistedSegments(json: String?, minimumSegments: Int = 2): List<PersistedSegment>? {
     if (json.isNullOrBlank()) return null
     val trimmed = json.trim()
     if (!trimmed.startsWith("[")) return null
@@ -29,8 +31,57 @@ internal fun parsePersistedSegments(json: String?): List<PersistedSegment>? {
             if (start == Long.MIN_VALUE || end <= start || stage.isEmpty()) return@runCatching null
             out.add(PersistedSegment(start, end, stage))
         }
-        out.takeIf { it.size >= 2 }
+        out.takeIf { it.size >= minimumSegments }
     }.getOrNull()
+}
+
+internal data class SleepDayTimeline(
+    val start: Long,
+    val end: Long,
+    val segments: List<PersistedSegment>,
+    val stages: Stages,
+    val inBedMinutes: Double,
+    val asleepMinutesByStart: Map<Long, Double>,
+)
+
+internal fun sleepDayChartTimeline(main: List<SleepSession>, additional: List<SleepSession>): SleepDayTimeline? {
+    // The overnight selector can group two sessions for scoring despite a 60–89 min gap.
+    val hasLongGap = main.sortedBy { it.effectiveStartTs }.zipWithNext().any { (left, right) ->
+        right.effectiveStartTs - left.endTs >= SleepStageTotals.GAP_BRIDGE_MAX_MIN * 60L
+    }
+    if (additional.isEmpty() && !hasLongGap) return null
+    return sleepDayTimeline(main + additional)
+}
+
+/** Draw distinct sessions on a shared clock using their persisted stage times. */
+internal fun sleepDayTimeline(sessions: List<SleepSession>): SleepDayTimeline? {
+    val ordered = sessions.sortedBy { it.effectiveStartTs }
+    if (ordered.size < 2 || ordered.zipWithNext().any { (a, b) -> a.endTs > b.effectiveStartTs }) return null
+    val asleepMinutesByStart = mutableMapOf<Long, Double>()
+    val segments = ordered.flatMap { session ->
+        val recorded = parsePersistedSegments(session.stagesJSON, minimumSegments = 1) ?: return null
+        val clipped = recorded.mapNotNull { segment ->
+            val start = maxOf(segment.start, session.effectiveStartTs)
+            val end = minOf(segment.end, session.endTs)
+            val stage = canonicalStage(segment.stage)
+            if (end > start && stage in setOf("awake", "light", "deep", "rem")) {
+                PersistedSegment(start, end, stage)
+            } else null
+        }
+        if (clipped.isEmpty()) return null
+        asleepMinutesByStart[session.startTs] = clipped.filterNot { SleepStageVocabulary.isWake(it.stage) }
+            .sumOf { it.end - it.start } / 60.0
+        clipped
+    }.sortedBy { it.start }
+    val stages = stagesFromSegments(segments.map { it.stage to ((it.end - it.start) / 60f) }) ?: return null
+    return SleepDayTimeline(
+        start = ordered.first().effectiveStartTs,
+        end = ordered.last().endTs,
+        segments = segments,
+        stages = stages,
+        inBedMinutes = ordered.sumOf { it.endTs - it.effectiveStartTs } / 60.0,
+        asleepMinutesByStart = asleepMinutesByStart,
+    )
 }
 
 // MARK: - Stage timeline logic (iOS #988 port — pure, unit-tested)
@@ -38,6 +89,22 @@ internal fun parsePersistedSegments(json: String?): List<PersistedSegment>? {
 /** One contiguous run of a single sleep stage, in seconds from the night's onset. */
 internal data class StageInterval(val stage: String, val startSec: Double, val endSec: Double) {
     val durationSec: Double get() = endSec - startSec
+}
+
+internal fun timedStageIntervals(
+    segments: List<PersistedSegment>, originSec: Double, minDurationSec: Double,
+): List<StageInterval> {
+    val intervals = segments.sortedBy { it.start }
+        .map { StageInterval(it.stage, it.start - originSec, it.end - originSec) }
+    val out = ArrayList<StageInterval>()
+    var from = 0
+    for (i in 1..intervals.size) {
+        if (i == intervals.size || intervals[i].startSec > intervals[i - 1].endSec) {
+            out.addAll(displaySmoothed(intervals.subList(from, i), minDurationSec))
+            from = i
+        }
+    }
+    return out
 }
 
 /** What the hypnogram scrub is pointing at: the stage under the finger and its clock time. */

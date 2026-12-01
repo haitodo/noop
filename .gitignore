@@ -49,7 +49,9 @@ client_secret_*.json
 # ── Personal data and diagnostics ──────────────────────────────
 Fixtures/
 *.noopbak
+*.noopbak.zip
 *.noopdb
+*.noopdb.zip
 *.db
 *.db-journal
 *.db-wal

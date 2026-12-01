@@ -2001,7 +2001,9 @@ object IntelligenceEngine {
         // the JVM-tested twin of Swift's DismissedSleepSpans.
         val dismissedWindows = repo.dismissedSleeps(importedDeviceId).map { it.startTs to it.endTs }
         val skipWindows = editedWindows + dismissedWindows
-        val sleepKept = DismissedSleepGuard.keeping(sleepRows, skipWindows) { it.startTs to it.endTs }
+        val sleepKept = IntelligencePersistence.preferRecoveredCrossDaySleep(
+            DismissedSleepGuard.keeping(sleepRows, skipWindows) { it.startTs to it.endTs }, scoredNights, tzOffsetSeconds,
+        )
         IntelligencePersistence.persistDetectedSleepDetails(repo, computedId, sleepKept, scoredNights)
         val keptStarts = sleepKept.map { it.startTs }.toHashSet()
         // ── Overlap-aware banked-sleep heal (#899) ────────────────────────────────────────────────────

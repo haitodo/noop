@@ -180,6 +180,31 @@ internal object IntelligencePersistence {
         }
     }
 
+    /**
+     * Earlier daily scans stop at midnight. A long sparse-motion candidate ending at that day can
+     * include the start of a later recovered session. Keep the corroborated cross-midnight session
+     * in the bank so the overlap sweep does not prefer the longer, truncated candidate.
+     */
+    fun preferRecoveredCrossDaySleep(
+        kept: List<SleepSession>,
+        scoredNights: List<DayResult>,
+        offsetSeconds: Long,
+    ): List<SleepSession> {
+        val recovered = scoredNights.asSequence().filter { it.gravitySparse }
+            .flatMap { it.sleepSessions.asSequence() }.filter { it.hrOnly }
+            .map { it.start to it.end }.toHashSet()
+        if (recovered.isEmpty()) return kept
+        val restored = kept.filter { (it.startTs to it.endTs) in recovered }
+        return kept.filterNot { early ->
+            restored.any { later ->
+                early.effectiveStartTs < later.effectiveStartTs && later.effectiveStartTs < early.endTs &&
+                    early.endTs < later.endTs &&
+                    SleepSessionDedup.isDuplicate(early, later) &&
+                    AnalyticsEngine.dayString(early.endTs, offsetSeconds) != AnalyticsEngine.dayString(later.endTs, offsetSeconds)
+            }
+        }
+    }
+
     suspend fun persistDetectedSleepDetails(
         repo: WhoopRepository,
         computedId: String,

@@ -1,7 +1,9 @@
 package com.noop.analytics
 
+import com.noop.data.DailyMetric
 import com.noop.data.GravitySample
 import com.noop.data.HrSample
+import com.noop.data.SleepSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -171,5 +173,102 @@ class SleepFragmentedNightTest {
         // otherwise diverge in silence; the Swift twin asserts this identical fragment.
         assertTrue("unexpected sparseBridge detail format: $bridge",
             bridge!!.contains("sparse=false fragmentedToNothing=true gapMin="))
+    }
+
+    @Test
+    fun overlongBridgeRecoversOnlySeparateCorroboratedWindows() {
+        val early = SleepStager.Period("sleep", at(0), at(300))
+        val first = SleepStager.Period("sleep", at(340), at(590))
+        val intervening = SleepStager.Period("sleep", at(630), at(750))
+        val second = SleepStager.Period("sleep", at(795), at(1330))
+        val candidate = SleepStager.Period("sleep", early.start, second.end)
+        val hr = hr1Hz(0, 360, 68) + hr1Hz(360, 570, 54) + hr1Hz(570, 920, 65) +
+            hr1Hz(920, 1250, 55) + hr1Hz(1250, 1330, 72)
+        val motion = listOf(early, first, intervening, second)
+        assertEquals(
+            listOf(
+                SleepStager.Period("sleep", at(360), at(570) - 1, hrBounded = true),
+                SleepStager.Period("sleep", at(920), at(1250) - 1, hrBounded = true),
+            ),
+            SleepStager.recheckSleepBridges(motion, listOf(candidate), hr),
+        )
+        assertEquals(
+            listOf(candidate),
+            SleepStager.recheckSleepBridges(listOf(candidate), listOf(candidate), hr),
+        )
+        assertEquals(
+            listOf(candidate),
+            SleepStager.recheckSleepBridges(motion, listOf(candidate), emptyList()),
+        )
+    }
+
+    @Test
+    fun recoveredCrossMidnightSessionSurvivesThePreviousDayScan() {
+        val truncated = SleepSession(dev, at(1140), at(1415))
+        val first = SleepSession(dev, at(1320), at(1500))
+        val second = SleepSession(dev, at(1900), at(2100))
+        val rows = listOf(truncated, first, second)
+        val result = DayResult(
+            daily = DailyMetric(dev, AnalyticsEngine.dayString(first.endTs)),
+            sleepSessions = listOf(first, second).map {
+                DetectedSleep(it.startTs, it.endTs, 0.9, emptyList(), null, null, hrOnly = true)
+            },
+            workouts = emptyList(), recovery = null, strain = null, gravitySparse = true,
+        )
+        assertEquals(listOf(first, second), IntelligencePersistence.preferRecoveredCrossDaySleep(rows, listOf(result), 0))
+        assertEquals(rows, IntelligencePersistence.preferRecoveredCrossDaySleep(rows, emptyList(), 0))
+    }
+
+    private fun stitchedNight(wakeMinutes: Int, sparseWakeHr: Boolean = false): List<DetectedSleep> {
+        val resume = 220 + wakeMinutes
+        val gravityDuringWake = if (wakeMinutes >= 60) {
+            moving(220, 249) + still(249, resume - 29) + moving(resume - 29, resume)
+        } else moving(220, resume)
+        val gravity = moving(-400, -380) + still(0, 220) + gravityDuringWake + still(resume, resume + 240)
+        val wakeHr = hr1Hz(220, resume, 68).let { samples ->
+            if (sparseWakeHr) samples.filterIndexed { index, _ -> index % 600 == 0 } else samples
+        }
+        val hr = hr1Hz(-720, 0, 78) + hr1Hz(0, 220, 55) + wakeHr + hr1Hz(resume, resume + 240, 55)
+        val trace = mutableListOf<String>()
+        val sessions = SleepStager.detectSleep(hr = hr, gravity = gravity, useSleepStagerV2 = true, traceSink = trace::add)
+        assertTrue(trace.joinToString("\n"), trace.any { "gate=sparseBridge " in it && "runsAfter=1" in it })
+        return sessions
+    }
+
+    @Test
+    fun separatesSustainedWakeInABridgeShorterThanSixteenHours() {
+        for (wakeMinutes in listOf(82, 96, 115)) {
+            val sessions = stitchedNight(wakeMinutes)
+            assertEquals("wake length $wakeMinutes", 2, sessions.size)
+            assertTrue(sessions.last().end - sessions.first().start < SleepStager.maxMainSleepSpanS)
+            assertTrue(sessions.first().end <= at(220))
+            assertTrue(sessions.last().start >= at(220 + wakeMinutes))
+            assertTrue(sessions.all { it.hrOnly })
+        }
+    }
+
+    @Test
+    fun removesTheWakingPrefixOfAnAlreadySeparateBridgedCandidate() {
+        val first = SleepStager.Period("sleep", at(0), at(220))
+        val falseStart = SleepStager.Period("sleep", at(245), at(275))
+        val second = SleepStager.Period("sleep", at(315), at(555))
+        val motion = listOf(
+            first, SleepStager.Period("active", at(220), at(245)), falseStart,
+            SleepStager.Period("active", at(275), at(315)), second,
+        )
+        val bridged = listOf(first, SleepStager.Period("sleep", falseStart.start, second.end))
+        val hr = hr1Hz(0, 220, 55) + hr1Hz(220, 330, 68) + hr1Hz(330, 555, 55)
+
+        val result = SleepStager.recheckSleepBridges(motion, bridged, hr)
+        assertEquals(2, result.size)
+        assertEquals(at(220) - 1, result.first().end)
+        assertEquals(at(330), result.last().start)
+        assertEquals(second.end, result.last().end)
+    }
+
+    @Test
+    fun keepsAShortInterruptionAndDoesNotInferWakeFromMissingHr() {
+        assertEquals(1, stitchedNight(26).size)
+        assertEquals(1, stitchedNight(82, sparseWakeHr = true).size)
     }
 }

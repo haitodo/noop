@@ -1398,6 +1398,9 @@ private fun Hero(
     windowOnsetTs: Long? = null,
     windowWakeTs: Long? = null,
 ) {
+    val dayTimeline = remember(session, heroGroup, napBlocks) {
+        sleepDayChartTimeline(sleepDayBlocks(session, heroGroup), napBlocks)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         NightNavHeader(nightOffset, nightLabel, lastIndex, clock, onNavigate, session,
             heroGroup = heroGroup, onUpdateTimes = onUpdateTimes, onDeleteSession = onDeleteSession,
@@ -1410,7 +1413,7 @@ private fun Hero(
         // #345: the row shows the WHOLE night's window — on a split night the session (edit anchor)
         // ends mid-night and its endTs contradicted the header pill two lines above.
         session?.let { SleepWindowRow(windowOnsetTs ?: it.effectiveStartTs, windowWakeTs ?: it.endTs) }
-        if (display == null) {
+        if (display == null && dayTimeline == null) {
             // Honest fallback: this night recorded no usable stage data — never silently
             // substitute another night's hypnogram. (#160)
             NoopCard(tint = Palette.restColor) {
@@ -1421,36 +1424,40 @@ private fun Hero(
                 )
             }
         } else {
-            val s = display.stages
+            val s = dayTimeline?.stages ?: checkNotNull(display).stages
             // After a bed/wake edit the session window is the source of truth for time-in-bed,
             // so the subtitle tracks the edit even before the stage minutes are recomputed. Uses the
             // EFFECTIVE onset so a hand-edited bedtime is reflected. (#160 / PR #395)
             // A fragmented night prefers the GROUP total (#561): `session` is only the WINNING
             // fragment, so its window alone undershot the summed stage minutes shown beside it.
-            val inBedMin = groupInBedMin
+            val inBedMin = dayTimeline?.inBedMinutes ?: groupInBedMin
                 ?: session?.let { (it.endTs - it.effectiveStartTs) / 60.0 }
                 ?: s.total
+            val dayEfficiency = dayTimeline?.let { (s.asleep / it.inBedMinutes).coerceIn(0.0, 1.0) }
+            val efficiencyText = dayEfficiency?.let { "${(it * 100.0).roundToInt()}%" } ?: display?.efficiencyText.orEmpty()
             // An Oura night's stages are the ring's RAW on-device SleepNet classification (decoded off the
             // 0x49 phase stream), NOT a NOOP approximation — so it gets its own honest caption instead of the
             // "approx. stages (on-device)" one that describes NOOP's own sparse-motion staging.
             val subtitle = when {
-                display.realSegments == null ->
-                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle, durationText(inBedMin), display.efficiencyText)
+                dayTimeline == null && display?.realSegments == null ->
+                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle, durationText(inBedMin), efficiencyText)
                 activeIsOura ->
-                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle_raw, durationText(inBedMin), display.efficiencyText)
+                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle_raw, durationText(inBedMin), efficiencyText)
                 else ->
-                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle_approx, durationText(inBedMin), display.efficiencyText)
+                    stringResource(R.string.ja_ext_g01_sleep_stages_subtitle_approx, durationText(inBedMin), efficiencyText)
             }
             // iOS #988 port: true per-epoch segments (≥ 2 — a single run has no transitions to lay
             // out) get the per-stage timeline rows; the rows ARE the legend, so no footer. Anything
             // else keeps the honest proportional strip + StageBreakdownRows footer.
-            val real = display.realSegments?.takeIf { it.size >= 2 }
-            if (real != null) {
+            val real = display?.realSegments?.takeIf { it.size >= 2 }
+            if (real != null || dayTimeline != null) {
                 // #sleep-chart-style: the opt-in FILLED stepped hypnogram when the user selected it AND the
                 // night has real timestamped segments; otherwise the classic per-stage-rows timeline (the
                 // default, unchanged for everyone who doesn't switch).
                 val chartStyle = UnitPrefs.sleepChartStyle(LocalContext.current)
-                val filledSegments = display.hypnogramSegments?.takeIf { it.size >= 2 }
+                val filledSegments = dayTimeline?.segments ?: display?.hypnogramSegments?.takeIf { it.size >= 2 }
+                val chartStart = dayTimeline?.start ?: windowOnsetTs ?: session?.effectiveStartTs
+                val chartEnd = dayTimeline?.end ?: windowWakeTs ?: session?.endTs
                 if (chartStyle != SleepChartStyle.CLASSIC && filledSegments != null) {
                     SleepChartCard(
                         title = uiString(R.string.l10n_sleep_screen_stage_breakdown_e9b714f9),
@@ -1468,8 +1475,8 @@ private fun Hero(
                     ) {
                         FilledHypnogram(
                             segments = filledSegments,
-                            onsetTs = windowOnsetTs ?: session?.effectiveStartTs,
-                            wakeTs = windowWakeTs ?: session?.endTs,
+                            onsetTs = chartStart,
+                            wakeTs = chartEnd,
                             filled = chartStyle.isFilled,
                             palette = chartStyle.stagePalette,
                         )
@@ -1483,14 +1490,15 @@ private fun Hero(
                         footer = {},
                     ) {
                         StageTimeline(
-                            realSegments = real,
+                            realSegments = real.orEmpty(),
                             s = s,
                             // #345: the axis spans the WHOLE night. The group hypnogram (#364 seams) runs to
                             // the group's last wake; labelling the axis off the session fragment's endTs cut
                             // the clock labels short on a split night.
-                            onsetTs = windowOnsetTs ?: session?.effectiveStartTs,
-                            wakeTs = windowWakeTs ?: session?.endTs,
-                            motionEpochs = motionEpochs,
+                            onsetTs = chartStart,
+                            wakeTs = chartEnd,
+                            motionEpochs = if (dayTimeline == null) motionEpochs else emptyList(),
+                            timedSegments = dayTimeline?.segments,
                         )
                     }
                 }
@@ -1553,7 +1561,7 @@ private fun Hero(
             // efficiencyPct. Mirrors iOS SleepView.stageStagingIsLowConfidence.
             // Stored first, as a fraction (rows have carried both 0..1 and 0..100); otherwise
             // asleep/in-bed, capped, which is what iOS falls back to when no row value exists.
-            val h9Efficiency = session?.efficiency?.let { if (it <= 1.0) it else it / 100.0 }
+            val h9Efficiency = dayEfficiency ?: session?.efficiency?.let { if (it <= 1.0) it else it / 100.0 }
                 ?: (if (s.total > 0.0) minOf(1.0, s.asleep / s.total) else null)
             if (h9Efficiency != null &&
                 stageStagingIsLowConfidence(s.asleep, s.deep, s.rem, h9Efficiency)
@@ -1566,7 +1574,7 @@ private fun Hero(
             // asking one witness out of several. On a night whose main block is imported, and therefore
             // carries a nil flag, while a computed fragment carries true, iOS warned and Android stayed
             // silent, though both claimed to mirror each other.
-            val dayBlocks = sleepDayBlocks(session, heroGroup)
+            val dayBlocks = sleepDayBlocks(session, heroGroup) + if (dayTimeline != null) napBlocks else emptyList()
             // #345 follow-up: a night staged on SPARSE motion coverage can UNDER-detect and read short
             // ("slept 8h, shows 1h"). Say so honestly — but only when the night ACTUALLY reads short, since
             // the stagingSparse flag alone fires on one long motion dropout at any night length. The rule
@@ -1603,11 +1611,16 @@ private fun Hero(
             // is efficiency-derived. Window fallback only for a stage-less stub day, unchanged from before.
             val mainStages = groupStages
                 ?: parseSessionStages(SleepStageTotals.clampStagesToOnset(session.stagesJSON, session.effectiveStartTs))
-            val mainMin = mainStages?.let { it.awake + it.light + it.deep + it.rem }
+            val napMin = if (dayTimeline != null) napBlocks.sumOf {
+                dayTimeline.asleepMinutesByStart[it.startTs] ?: 0.0
+            } else napBlocks.sumOf { (it.endTs - it.effectiveStartTs) / 60.0 }
+            val mainMin = dayTimeline?.let { (it.stages.asleep - napMin).coerceAtLeast(0.0) }
+                ?: mainStages?.let { it.awake + it.light + it.deep + it.rem }
                 ?: (session.endTs - session.effectiveStartTs) / 60.0
             NapsCard(
                 main = session,
                 mainMin = mainMin,
+                napMin = napMin,
                 naps = napBlocks,
                 onEditNapTimes = onUpdateTimes,
                 onDeleteNap = onDeleteSession,
@@ -1633,6 +1646,7 @@ private fun NapsCard(
     // `night.stages.total`): the bridged group's `sumGroupStages` or the single block's own decoded
     // stages. Computed by the caller. NOT `main`'s own window — that undercounts a bridged night.
     mainMin: Double,
+    napMin: Double,
     naps: List<SleepSession>,
     onEditNapTimes: (SleepSession, Long, Long) -> Unit,
     onDeleteNap: (SleepSession) -> Unit,
@@ -1642,7 +1656,6 @@ private fun NapsCard(
     // Active strap is an Oura ring → a computed night's provenance reads "Oura" not "On-device" (C4).
     activeIsOura: Boolean = false,
 ) {
-    val napMin = naps.sumOf { (it.endTs - it.effectiveStartTs) / 60.0 }
     NoopCard(padding = Metrics.space14, tint = Palette.restColor) {
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.space12)) {
             Text(uiString(R.string.l10n_sleep_screen_daytime_sleep_871c03ca), style = NoopType.overline, color = Palette.textTertiary)
@@ -2149,6 +2162,7 @@ internal fun StageTimeline(
     onsetTs: Long?,
     wakeTs: Long?,
     motionEpochs: List<Double>,
+    timedSegments: List<PersistedSegment>? = null,
 ) {
     // Night span: the session window when we have one (the clock axis uses the same span), else
     // the segments' own summed minutes — the fractions are identical either way.
@@ -2158,11 +2172,15 @@ internal fun StageTimeline(
     } else {
         weightSec
     }
-    val intervals = remember(realSegments, spanSec) {
-        displaySmoothed(stageIntervalsFromWeights(realSegments, spanSec), STAGE_ROW_SMOOTH_SEC)
+    val intervals = remember(realSegments, spanSec, timedSegments, onsetTs) {
+        if (timedSegments != null && onsetTs != null) {
+            timedStageIntervals(timedSegments, onsetTs.toDouble(), STAGE_ROW_SMOOTH_SEC)
+        } else {
+            displaySmoothed(stageIntervalsFromWeights(realSegments, spanSec), STAGE_ROW_SMOOTH_SEC)
+        }
     }
     // Tap-to-highlight; keyed on the night's segments so navigating nights clears the selection.
-    var selectedStage by remember(realSegments) { mutableStateOf<String?>(null) }
+    var selectedStage by remember(realSegments, timedSegments) { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.space8)) {
         listOf(

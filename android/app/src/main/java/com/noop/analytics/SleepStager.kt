@@ -840,7 +840,7 @@ object SleepStager {
     }
 
     /** A contiguous sleep/active run. `stage` ∈ {"sleep", "active"}. */
-    internal data class Period(val stage: String, val start: Long, val end: Long)
+    internal data class Period(val stage: String, val start: Long, val end: Long, val hrBounded: Boolean = false)
 
     /**
      * Collapse per-record flags into contiguous runs, breaking on class change
@@ -1036,6 +1036,78 @@ object SleepStager {
             out.add(p)
         }
         return out to attempts
+    }
+
+    /** Recheck bridged runs against the original motion windows and the conservative HR spine. */
+    internal fun recheckSleepBridges(
+        before: List<Period>, after: List<Period>, hr: List<HrSample>,
+    ): List<Period> {
+        val minSpanS = minSleepMin * 60L
+        val longWakeS = SleepStageTotals.GAP_BRIDGE_MAX_MIN * 60L
+        val motionActive = before.filter { it.stage == "active" && it.end - it.start >= mergeMin * 60L }
+        val bridged = after.filter { it.stage == "sleep" && it !in before }
+        val overlong = bridged.filter { it.end - it.start > maxMainSleepSpanS }.toSet()
+        val absorbedActivity = bridged.filter { run ->
+            run !in overlong && motionActive.any { it.start >= run.start && it.end <= run.end }
+        }
+        if (overlong.isEmpty() && absorbedActivity.isEmpty()) return after
+
+        val hrRuns = mergePeriods(hrOnlySleepRuns(hr, hrOnlyBaseline(hr)))
+        val hrSleep = hrRuns.filter { it.stage == "sleep" && it.end - it.start > minSpanS }
+        if (hrSleep.isEmpty()) return after
+        val corroborated = before.filter { it.stage == "sleep" }.flatMap { motion ->
+            hrSleep.mapNotNull { cardiac ->
+                val start = maxOf(motion.start, cardiac.start)
+                val end = minOf(motion.end, cardiac.end)
+                if (end - start > minSpanS && end - start <= maxMainSleepSpanS) {
+                    Period("sleep", start, end, hrBounded = true)
+                } else null
+            }
+        }
+        val hrWake = hrRuns.filter { it.stage == "active" && it.end - it.start >= longWakeS - 1 }
+        val wakeGaps = corroborated.zipWithNext().mapNotNull { (left, right) ->
+            val start = left.end
+            val end = right.start
+            // The bridge can absorb only part of a long wake. Check across neighboring candidates
+            // as well so the part already assigned to one of them is removed.
+            if (right.end - left.start <= maxMainSleepSpanS &&
+                absorbedActivity.any { it.start < end && start < it.end } &&
+                observedLongWake(start, end, hrWake, motionActive, hr, longWakeS)
+            ) start to end else null
+        }
+        return after.flatMap { run ->
+            if (run in overlong) {
+                return@flatMap corroborated.filter { it.start >= run.start && it.end <= run.end }.ifEmpty { listOf(run) }
+            }
+            val cuts = wakeGaps.filter { (start, end) -> start < run.end && run.start < end }
+            if (run.stage != "sleep" || cuts.isEmpty()) return@flatMap listOf(run)
+            val split = ArrayList<Period>()
+            var start = run.start
+            for ((wakeStart, wakeEnd) in cuts) {
+                if (wakeStart - start > minSpanS) split.add(Period("sleep", start, wakeStart, hrBounded = true))
+                start = maxOf(start, wakeEnd)
+            }
+            if (run.end - start > minSpanS) split.add(Period("sleep", start, run.end, hrBounded = true))
+            split
+        }
+    }
+
+    private fun observedLongWake(
+        from: Long, to: Long, heartRuns: List<Period>, active: List<Period>, hr: List<HrSample>, minSeconds: Long,
+    ): Boolean {
+        if (to - from < minSeconds) return false
+        // At least 80% of the minute epochs must contain HR across the interval being removed.
+        // In particular, a gap in the recording is not evidence of a long wake.
+        fun hasCoverage(start: Long, end: Long): Boolean =
+            distinctEpochs(hr.filter { it.ts >= start && it.ts < end }) * hrOnlyEpochS * 5 >= (end - start) * 4
+        if (!hasCoverage(from, to)) return false
+        return heartRuns.any { wake ->
+            val start = maxOf(from, wake.start)
+            val end = minOf(to, wake.end + 1)
+            end - start >= minSeconds &&
+                active.any { minOf(it.end, end) - maxOf(it.start, start) >= mergeMin * 60L } &&
+                hasCoverage(start, end)
+        }
     }
 
     /**
@@ -1631,14 +1703,14 @@ object SleepStager {
             runs.filter { it.stage == "sleep" }.map { it.end - it.start }, minSleepS)
         val bridgeEnabled = sparse || fragmentedToNothing
         // Re-stitch sleep runs fragmented by gravity dropouts, before minSleepMin.
-        val runsBeforeBridge = if (traceSink == null) 0 else runs.count { it.stage == "sleep" }
-        val bridged = bridgeSparseSleepTraced(runs, sparse = bridgeEnabled, hr = hrS, baseline = baseline)
-        runs = bridged.first
+        val beforeBridge = runs
+        val bridged = bridgeSparseSleepTraced(beforeBridge, sparse = bridgeEnabled, hr = hrS, baseline = baseline)
         // Sleep & Rest test mode (E10): record the bridge result, so a night rescued from fragmentation
         // is visible. Emitted whenever the bridge was ENABLED (sparse, or #1937's fragmented-to-nothing
         // night) and only when tracing.
         if (traceSink != null && bridgeEnabled) {
-            val runsAfterBridge = runs.count { it.stage == "sleep" }
+            val runsBeforeBridge = beforeBridge.count { it.stage == "sleep" }
+            val runsAfterBridge = bridged.first.count { it.stage == "sleep" }
             // BOTH gates are reported, always, as their own k=v keys. The line used to hardcode
             // `sparse=true`, which since #1937 could contradict the `sparse=false` on the summary line
             // beside it. Emitting both (rather than one "why" naming the winner) keeps the key set
@@ -1666,6 +1738,11 @@ object SleepStager {
                     "pair=$i gapMin=${a.gapMin} activeMin=${a.activeMin} activeCapMin=${a.activeCapMin} " +
                         "hrInSleepBand=${a.hrInSleepBand} reason=${a.reason}"))
             }
+        }
+        runs = recheckSleepBridges(beforeBridge, bridged.first, hrS)
+        if (traceSink != null && runs !== bridged.first) {
+            val recovered = runs.count { it.hrBounded }
+            if (recovered > 0) traceSink("sleep-detect bridge recheck kept=$recovered")
         }
 
         val sessions = ArrayList<DetectedSleep>()
@@ -1779,7 +1856,7 @@ object SleepStager {
             sessions.add(
                 DetectedSleep(
                     start = p.start, end = p.end, efficiency = eff,
-                    stages = stages, restingHR = resting, avgHRV = avgHrv,
+                    stages = stages, restingHR = resting, avgHRV = avgHrv, hrOnly = p.hrBounded,
                 )
             )
             traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
