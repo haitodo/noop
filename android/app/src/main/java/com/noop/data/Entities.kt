@@ -639,8 +639,7 @@ data class AppleStepHour(
  * per-provider view/filter doesn't need another migration. NEVER added to the `.noopbak` backup
  * whitelist — a separate, deliberate decision (CLAUDE.md's backup contract).
  *
- * Fields are declared in the SAME order as the Swift GRDB schema (id, role, text, provider,
- * createdAt, orderIndex) so the migration's CREATE TABLE column order matches Room's generated shape.
+ * The shared columns follow GRDB declaration order. Android appends the coach's sharing scope.
  */
 @Entity(tableName = "coachMessage")
 data class CoachMessageRow(
@@ -650,6 +649,7 @@ data class CoachMessageRow(
     val provider: String,
     val createdAt: Long,    // epoch seconds
     val orderIndex: Int,    // monotonic replay order
+    val contextScope: String? = null,
 )
 
 /**

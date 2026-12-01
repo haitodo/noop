@@ -16,11 +16,12 @@ import androidx.glance.appwidget.updateAll
 import com.noop.R
 import com.noop.ai.AiCoach
 import com.noop.ai.AiKeyStore
+import com.noop.ai.AiProvider
+import com.noop.ai.coachHistoryScope
 import com.noop.data.WhoopDatabase
 import com.noop.data.WhoopRepository
-import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.Calendar
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -109,16 +110,12 @@ object CoachBriefScheduler {
     /**
      * The explicit "Generate now" button: always generates and stores, ignoring the once-per-day
      * dedup. Does NOT post a notification (the user is already looking at Coach) and does NOT touch
-     * `lastRunDayKey`, so today's scheduled slot still fires normally. Returns the brief text, or
-     * null on failure (no key/consent/network) — the caller surfaces that.
+     * `lastRunDayKey`, so today's scheduled slot still fires normally. Returns the brief and its
+     * sharing scope, or null on failure.
      */
-    suspend fun generateNow(context: Context): String? {
-        // Same master-switch gate as the iOS `generateBrief`, because this entry has NO UI: it is what the
-        // worker calls. `reschedule` cancels the work when the switch goes off, but an already-enqueued run
-        // can still be in flight when that happens, and it would otherwise reach a provider with the AI
-        // switched off.
-        if (!NoopPrefs.coachEnabled(context.applicationContext)) return null
+    internal suspend fun generateNow(context: Context): CoachBrief? {
         val ctx = context.applicationContext
+        if (!canGenerate(ctx)) return null
         val provider = AiKeyStore.readProvider(ctx)
         val model = AiKeyStore.readModel(ctx, provider)
         val consent = AiKeyStore.readConsent(ctx)
@@ -131,12 +128,14 @@ object CoachBriefScheduler {
             WhoopRepository(WhoopDatabase.get(ctx)),
             activeStrapId = { (ctx as? com.noop.NoopApplication)?.activeDeviceId ?: WhoopRepository.WHOOP_SOURCE },
         )
-        return aiCoach.generateBrief(ctx, provider, model, consent, customUrl, customHeader, includeSignals)
+        val text = aiCoach.generateBrief(ctx, provider, model, consent, customUrl, customHeader, includeSignals)
+            ?: return null
+        return CoachBrief(text, coachHistoryScope(provider, customUrl, consent, includeSignals))
     }
 
-    /** yyyy-MM-dd local-day key for the once-per-day dedup. Locale-fixed so the key is stable. */
-    private fun dayKey(date: Long = System.currentTimeMillis()): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(date))
+    private fun canGenerate(ctx: Context): Boolean =
+        NoopPrefs.coachEnabled(ctx) &&
+            (AiKeyStore.readProvider(ctx) != AiProvider.CUSTOM || AiKeyStore.readCustomConnected(ctx))
 
     /**
      * Pure: the notification body is the brief's first non-empty line, trimmed and length-capped so
@@ -263,23 +262,26 @@ object CoachBriefScheduler {
         override suspend fun doWork(): Result {
             val ctx = applicationContext
             val settings = CoachBriefSettings.from(ctx)
-            if (!settings.enabled) return Result.success()
-            if (settings.lastRunDayKey == dayKey()) return Result.success() // already ran today
+            val today = LocalDate.now()
+            if (!settings.enabled || !canGenerate(ctx) || settings.lastRunDayKey == today.toString()) {
+                return Result.success()
+            }
 
-            val text = generateNow(ctx)
-            if (text == null) {
+            val brief = generateNow(ctx)
+            if (!settings.enabled || !canGenerate(ctx) || today != LocalDate.now()) return Result.success()
+            if (brief == null) {
                 postUnavailable(ctx)
                 return Result.success()
             }
-            settings.lastRunDayKey = dayKey()
-            settings.storedBrief = text
-            settings.hasUnconsumedBrief = true
-            publishToWidget(ctx, text)  // K10: mirror into the widget's SharedPreferences
-            postBrief(ctx, text)
+            settings.storeGeneratedBrief(today, brief)
+            publishToWidget(ctx, brief.text)
+            postBrief(ctx, brief.text)
             return Result.success()
         }
     }
 }
+
+internal data class CoachBrief(val text: String, val contextScope: String?)
 
 /**
  * Persisted, opt-in settings for the scheduled Coach morning brief (K5). Mirrors
@@ -299,27 +301,27 @@ class CoachBriefSettings(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putInt(KEY_TIME, v.coerceIn(0, MINUTES_PER_DAY - 1)).apply()
 
     /** yyyy-MM-dd of the last successfully GENERATED brief (once-per-day dedup). */
-    var lastRunDayKey: String?
+    val lastRunDayKey: String?
         get() = prefs.getString(KEY_LAST_RUN, null)
-        set(v) = prefs.edit().putString(KEY_LAST_RUN, v).apply()
 
-    /** The most recently generated full brief text, for the notification tap-through. */
-    var storedBrief: String?
-        get() = prefs.getString(KEY_STORED_BRIEF, null)
-        set(v) = prefs.edit().putString(KEY_STORED_BRIEF, v).apply()
+    internal fun storeGeneratedBrief(day: LocalDate, brief: CoachBrief) = synchronized(prefs) {
+        prefs.edit()
+            .putString(KEY_LAST_RUN, day.toString())
+            .putString(KEY_STORED_BRIEF, brief.text)
+            .putString(KEY_CONTEXT_SCOPE, brief.contextScope)
+            .putBoolean(KEY_UNCONSUMED, true)
+            .apply()
+    }
 
-    /** True when a generated brief hasn't yet been surfaced in the Coach transcript. */
-    var hasUnconsumedBrief: Boolean
-        get() = prefs.getBoolean(KEY_UNCONSUMED, false)
-        set(v) = prefs.edit().putBoolean(KEY_UNCONSUMED, v).apply()
-
-    /** Coach reads this once (on an empty transcript) to surface the stored brief as its first
-     *  message without re-generating or re-sending anything. Null when there's nothing unconsumed. */
-    fun consumeStoredBrief(): String? {
-        if (!hasUnconsumedBrief) return null
-        val text = storedBrief ?: return null
-        hasUnconsumedBrief = false
-        return text
+    /** Consume the unread brief for the current local day. */
+    internal fun consumeStoredBrief(today: LocalDate = LocalDate.now()): CoachBrief? = synchronized(prefs) {
+        if (lastRunDayKey != today.toString() || !prefs.getBoolean(KEY_UNCONSUMED, false)) {
+            return@synchronized null
+        }
+        val text = prefs.getString(KEY_STORED_BRIEF, null) ?: return@synchronized null
+        val contextScope = prefs.getString(KEY_CONTEXT_SCOPE, null)
+        prefs.edit().putBoolean(KEY_UNCONSUMED, false).apply()
+        CoachBrief(text, contextScope)
     }
 
     companion object {
@@ -329,6 +331,7 @@ class CoachBriefSettings(private val prefs: SharedPreferences) {
         private const val KEY_LAST_RUN = "coachBrief.lastRunDayKey"
         private const val KEY_STORED_BRIEF = "coachBrief.storedText"
         private const val KEY_UNCONSUMED = "coachBrief.hasUnconsumedBrief"
+        private const val KEY_CONTEXT_SCOPE = "coachBrief.contextScope"
 
         const val MINUTES_PER_DAY = 24 * 60
         const val DEFAULT_TIME = 7 * 60 // 07:00 — a brief waiting when you check your phone.

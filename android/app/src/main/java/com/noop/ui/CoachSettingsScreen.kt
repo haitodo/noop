@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noop.ai.AiProvider
 
 /**
  * Coach settings, split out of [CoachScreen] so the coach tab is the conversation and nothing else
@@ -91,20 +92,7 @@ fun CoachSettingsScreen(vm: CoachViewModel) {
     }
 }
 
-/**
- * Which model answers, and the control that refreshes the list of them.
- *
- * This lives HERE rather than on the setup card because of where a key exists. The setup card renders
- * only while `isConfigured` is false, which for a cloud provider means no key is stored, and the
- * Refresh control is gated on having one: `enabled = hasKey` inside a screen that only appears when
- * `!hasKey` can never be true. So for OpenAI, Anthropic and Gemini that button was permanently
- * disabled, and the live catalogue those three publish was unreachable. A key exists by definition on
- * this screen, so both the picker and the refresh work.
- *
- * The PROVIDER deliberately stays on the setup card. A stored key records which provider it belongs to
- * and is never sent anywhere else (AiKeyStore.read(ctx, provider)), so switching provider here would
- * leave a key that cannot be used and a screen that cannot fix it.
- */
+/** Model selection, catalogue refresh and key correction for the connected provider. */
 @Composable
 private fun CoachModelCard(vm: CoachViewModel) {
     val context = LocalContext.current
@@ -112,6 +100,8 @@ private fun CoachModelCard(vm: CoachViewModel) {
     val model by vm.model.collectAsStateWithLifecycle()
     val availableModels by vm.availableModels.collectAsStateWithLifecycle()
     val refreshingModels by vm.refreshingModels.collectAsStateWithLifecycle()
+    val refreshFailure by vm.modelRefreshFailure.collectAsStateWithLifecycle()
+    var correctedKey by remember(provider) { mutableStateOf("") }
 
     NoopCard(padding = 14.dp, tint = Palette.chargeColor) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -123,7 +113,7 @@ private fun CoachModelCard(vm: CoachViewModel) {
                 )
                 RefreshModelsButton(
                     refreshing = refreshingModels,
-                    enabled = vm.hasKey(context),
+                    enabled = if (provider == AiProvider.CUSTOM) vm.isConfigured(context) else vm.hasKey(context),
                     onClick = { vm.refreshModels(context) },
                 )
             }
@@ -132,6 +122,24 @@ private fun CoachModelCard(vm: CoachViewModel) {
                 selected = model,
                 onSelect = { vm.selectModel(context, it) },
             )
+            refreshFailure?.let { failure ->
+                Text(failure.message, style = NoopType.subhead, color = Palette.statusCritical)
+                if (failure.keyRejected) {
+                    CoachKeyField(
+                        value = correctedKey,
+                        onValueChange = { correctedKey = it },
+                        placeholder = stringResource(R.string.coach_key_rejected_placeholder, aiProviderLabel(provider)),
+                    )
+                    CoachPrimaryButton(
+                        label = stringResource(R.string.coach_key_rejected_action),
+                        enabled = correctedKey.isNotBlank(),
+                        onClick = {
+                            vm.saveKey(context, correctedKey)
+                            correctedKey = ""
+                        },
+                    )
+                }
+            }
         }
     }
 }

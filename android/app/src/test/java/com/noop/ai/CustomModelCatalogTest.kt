@@ -29,14 +29,21 @@ class CustomModelCatalogTest {
             {
               "data": [
                 {"id": "gpt-5"},
+                {"id": "gpt-6-luna"},
                 {"id": "o4-mini"},
+                {"id": "omni-moderation-latest"},
+                {"id": "gpt-4o-transcribe"},
+                {"id": "gpt-4o-realtime-preview"},
+                {"id": "gpt-3.5-turbo-instruct"},
+                {"id": "gpt-5-codex"},
+                {"id": "gpt-image-1"},
                 {"id": "text-embedding-3-large"}
               ]
             }
         """.trimIndent()
 
         assertEquals(
-            listOf("gpt-5", "o4-mini"),
+            listOf("gpt-5", "gpt-6-luna", "o4-mini"),
             AiCoach.parseOpenAiCompatibleModels(AiProvider.OPENAI, body),
         )
     }

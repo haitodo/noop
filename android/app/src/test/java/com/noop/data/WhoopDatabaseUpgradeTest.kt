@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.migration.bundle.SchemaBundle
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,6 +38,10 @@ class WhoopDatabaseUpgradeTest {
         assertEquals(previousVersion, schema.version)
         context.openOrCreateDatabase(databaseName, Context.MODE_PRIVATE, null).use { previous ->
             schema.buildCreateQueries().forEach { previous.execSQL(it) }
+            previous.execSQL(
+                "INSERT INTO coachMessage (id, role, text, provider, createdAt, orderIndex) " +
+                    "VALUES ('legacy-coach-turn', 'assistant', 'Stored reply', 'OPENAI', 1, 0)",
+            )
             previous.version = schema.version
         }
 
@@ -55,6 +60,11 @@ class WhoopDatabaseUpgradeTest {
             cursor.use {
                 check(it.moveToFirst()) { "PRAGMA user_version returned no row" }
                 assertEquals(WhoopDatabase.SCHEMA_VERSION, it.getInt(0))
+            }
+            db.query("SELECT text, contextScope FROM coachMessage WHERE id = 'legacy-coach-turn'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("Stored reply", it.getString(0))
+                assertTrue(it.isNull(1))
             }
         } finally {
             migrated.close()

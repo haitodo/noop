@@ -20,6 +20,7 @@ import com.noop.ui.UnitFormatter
 import com.noop.ui.UnitSystem
 import com.noop.ui.UnitPrefs
 import com.noop.ui.WorkoutEditing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,8 +43,9 @@ import kotlin.math.roundToInt
  * Anonymous: the only branding is the provider name the user selected. The system prompt does
  * not name any app author or model vendor.
  */
-class AiCoach(
+class AiCoach internal constructor(
     private val repo: WhoopRepository,
+    private val http: OkHttpClient,
     /** #1304/#512: resolves the ACTIVE strap id. A lambda (not a plain `String`) so it is read at
      *  call time rather than frozen when `AiCoach` is constructed — the app's active id resolves lazily
      *  at startup, and the coach may be built first. The strap-telemetry reads below
@@ -53,6 +55,18 @@ class AiCoach(
      *  install (and any test) is byte-identical to the old behaviour. */
     private val activeStrapId: () -> String = { WhoopRepository.WHOOP_SOURCE },
 ) {
+    constructor(
+        repo: WhoopRepository,
+        activeStrapId: () -> String = { WhoopRepository.WHOOP_SOURCE },
+    ) : this(
+        repo,
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build(),
+        activeStrapId,
+    )
 
     /** The canonical bucket the imported journal answers ([WhoopRepository.journal]) live under — the app
      *  keys journal to "my-whoop" everywhere (it is user-global, not strap telemetry), matching Swift
@@ -67,12 +81,6 @@ class AiCoach(
     /** The source id native (in-app) journal answers are stored under (matches the UI's
      *  JOURNAL_DEVICE_ID); used for the opt-in on-device-signals context only. */
     private val journalDeviceId = "noop-journal"
-
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     /**
      * Send the conversation to [provider] using [model] and return the assistant reply text.
@@ -109,6 +117,9 @@ class AiCoach(
 
         require(history.isNotEmpty()) { "Ask a question first." }
         require(history.last().role == "user") { "The last message must be your question." }
+        val requestHistory = coachHistoryForRequest(
+            history, coachHistoryScope(provider, customBaseUrl, consent, includeSignals),
+        )
 
         // Include the user's data ONLY with explicit consent; otherwise a note, never their numbers.
         val groundedFull = if (consent) {
@@ -134,9 +145,9 @@ class AiCoach(
                 if (!stress.isNullOrBlank()) append("\n\n").append(stress)
                 if (!signals.isNullOrBlank()) append("\n\n").append(signals)
             }
-            injectContext(history, full)
+            injectContext(requestHistory, full)
         } else {
-            injectContext(history, NO_CONSENT_NOTE)
+            injectContext(requestHistory, NO_CONSENT_NOTE)
         }
 
         // Resolve the system prompt fresh (user override or the built-in default) so an edit in the
@@ -150,9 +161,11 @@ class AiCoach(
         val grounded = trimmedHistory(groundedFull, MAX_HISTORY_TURNS)
         val groundedWithSummary = injectDroppedSummary(grounded, groundedFull)
 
+        val authorize = { checkChatAuthorization(ctx, provider, key, customBaseUrl, consent, includeSignals) }
+        authorize()
         when (provider) {
             AiProvider.OPENAI ->
-                callOpenAiCompatible(provider, provider.endpoint, model, key, groundedWithSummary, systemPrompt)
+                callOpenAiCompatible(provider, provider.endpoint, model, key, groundedWithSummary, systemPrompt, authorize)
             AiProvider.ANTHROPIC ->
                 callAnthropic(provider, model, key!!, groundedWithSummary, systemPrompt)
             AiProvider.GEMINI ->
@@ -165,6 +178,7 @@ class AiCoach(
                     key,
                     groundedWithSummary,
                     systemPrompt,
+                    authorize,
                     customAuthHeader,
                 )
         }
@@ -201,6 +215,9 @@ class AiCoach(
 
         require(history.isNotEmpty()) { "Ask a question first." }
         require(history.last().role == "user") { "The last message must be your question." }
+        val requestHistory = coachHistoryForRequest(
+            history, coachHistoryScope(provider, customBaseUrl, consent, includeSignals),
+        )
 
         val groundedFull = if (consent) {
             val days = runCatching { repo.daysMerged(activeStrapId()) }.getOrDefault(emptyList())
@@ -216,26 +233,57 @@ class AiCoach(
                 if (!stress.isNullOrBlank()) append("\n\n").append(stress)
                 if (!signals.isNullOrBlank()) append("\n\n").append(signals)
             }
-            injectContext(history, full)
+            injectContext(requestHistory, full)
         } else {
-            injectContext(history, NO_CONSENT_NOTE)
+            injectContext(requestHistory, NO_CONSENT_NOTE)
         }
 
         val systemPrompt = resolveSystemPrompt(ctx)
         val grounded = trimmedHistory(groundedFull, MAX_HISTORY_TURNS)
         val groundedWithSummary = injectDroppedSummary(grounded, groundedFull)
 
+        val authorize = { checkChatAuthorization(ctx, provider, key, customBaseUrl, consent, includeSignals) }
+        authorize()
         when (provider) {
             AiProvider.OPENAI ->
-                callOpenAiCompatibleStream(provider, provider.endpoint, model, key, groundedWithSummary, systemPrompt, onDelta)
+                callOpenAiCompatibleStream(
+                    provider, provider.endpoint, model, key, groundedWithSummary, systemPrompt, onDelta,
+                    authorizeRetry = authorize,
+                )
             AiProvider.ANTHROPIC ->
                 callAnthropicStream(provider, model, key!!, groundedWithSummary, systemPrompt, onDelta)
             AiProvider.GEMINI ->
                 callGeminiStream(provider, model, key!!, groundedWithSummary, systemPrompt, onDelta)
             AiProvider.CUSTOM ->
                 callOpenAiCompatibleStream(
-                    provider, customChatUrl(customBaseUrl), model, key, groundedWithSummary, systemPrompt, onDelta, customAuthHeader,
+                    provider, customChatUrl(customBaseUrl), model, key, groundedWithSummary, systemPrompt,
+                    onDelta, customAuthHeader, authorize,
                 )
+        }
+    }
+
+    private fun checkChatAuthorization(
+        ctx: Context,
+        provider: AiProvider,
+        key: String?,
+        customBaseUrl: String,
+        consent: Boolean,
+        includeSignals: Boolean,
+    ) {
+        check(NoopPrefs.coachEnabled(ctx)) { "The coach is turned off." }
+        check(AiKeyStore.readProvider(ctx) == provider && AiKeyStore.read(ctx, provider) == key) {
+            "The coach connection changed. Send your question again."
+        }
+        if (provider == AiProvider.CUSTOM) {
+            check(AiKeyStore.readCustomConnected(ctx) &&
+                normalizeCustomBaseUrl(AiKeyStore.readCustomBaseUrl(ctx)) == normalizeCustomBaseUrl(customBaseUrl)
+            ) { "Connect to your server before using the coach." }
+        }
+        check(!consent || AiKeyStore.readConsent(ctx)) {
+            "Data sharing changed. Send your question again."
+        }
+        check(!consent || !includeSignals || NoopPrefs.coachSignals(ctx)) {
+            "Data sharing changed. Send your question again."
         }
     }
 
@@ -257,13 +305,8 @@ class AiCoach(
     /**
      * Fetch the provider's live list of model ids, using the saved API key.
      *
-     * Best-effort: GETs the provider's models endpoint and returns the ids it advertises.
-     * On any failure (no key, network, bad key, malformed body) this returns an EMPTY list
-     * rather than throwing, the caller simply keeps its curated/static list. The result is
-     * filtered to the ids that make sense for chat (OpenAI: ids starting with "gpt" or "o";
-     * Anthropic: all returned ids) and de-duplicated.
-     *
-     * Runs on [Dispatchers.IO].
+     * Runs on [Dispatchers.IO]. A failed request is surfaced so a manual refresh can explain
+     * why the existing catalogue is still shown.
      */
     suspend fun fetchModels(
         ctx: Context,
@@ -274,22 +317,21 @@ class AiCoach(
         // Guarded read: only a key saved for THIS provider (or a legacy cloud key) is used, never one
         // provider's key against another's models endpoint.
         val key = AiKeyStore.read(ctx, provider)
-        // Cloud providers need a key to list models; a local Custom server usually doesn't.
-        if (key == null && provider != AiProvider.CUSTOM) return@withContext emptyList()
+        val url = if (provider == AiProvider.CUSTOM) customModelsUrl(customBaseUrl) else provider.modelsEndpoint
+        requestModelList(provider, url, key, customAuthHeader)
+    }
 
-        val url = when (provider) {
-            AiProvider.CUSTOM -> {
-                if (customBaseUrl.isBlank()) return@withContext emptyList()
-                // Best-effort: a bad/public-cleartext URL just yields no model list here (the chat
-                // path surfaces the precise guard error). Never throw out of fetchModels.
-                runCatching { customModelsUrl(customBaseUrl) }.getOrNull() ?: return@withContext emptyList()
-            }
-            else -> provider.modelsEndpoint
+    internal fun requestModelList(
+        provider: AiProvider,
+        url: String,
+        key: String?,
+        customAuthHeader: CustomAiAuthHeader,
+    ): List<String> {
+        require(key != null || provider == AiProvider.CUSTOM) {
+            "Add your ${provider.displayName} API key to refresh models."
         }
-
         val builder = Request.Builder().url(url).get()
         when (provider) {
-            // key is non-null here: the early return above only spares the Custom provider.
             AiProvider.OPENAI -> builder.addHeader("Authorization", "Bearer ${key!!}")
             AiProvider.ANTHROPIC -> {
                 builder.addHeader("x-api-key", key!!)
@@ -299,16 +341,12 @@ class AiCoach(
             AiProvider.CUSTOM -> applyCustomAuthHeader(builder, key, customAuthHeader)
         }
 
-        runCatching {
-            val (code, text) = execute(builder.build())
-            if (code !in 200..299) return@runCatching emptyList<String>()
-
-            // Gemini is shaped differently ({"models":[{"name":"models/…"}]}), so it has its own pure
-            // parse; every other provider is OpenAI-shaped ({"data":[{"id":"…"}]}).
-            if (provider == AiProvider.GEMINI) return@runCatching parseGeminiModels(text)
-
-            parseOpenAiCompatibleModels(provider, text)
-        }.getOrDefault(emptyList())
+        val (code, text) = execute(builder.build())
+        if (code !in 200..299) throw httpError(provider, code, text)
+        val models = if (provider == AiProvider.GEMINI) parseGeminiModels(text)
+        else parseOpenAiCompatibleModels(provider, text)
+        if (models.isEmpty()) throw Exception("${provider.displayName} returned no supported models.")
+        return models
     }
 
     // ---------------------------------------------------------------------------------------
@@ -336,13 +374,19 @@ class AiCoach(
         if (!consent) return null
         val key = AiKeyStore.read(ctx, provider)
         if (key == null && provider != AiProvider.CUSTOM) return null
-        if (provider == AiProvider.CUSTOM && (customBaseUrl.isBlank() || model.isBlank())) return null
-        return runCatching {
+        if (provider == AiProvider.CUSTOM &&
+            (!AiKeyStore.readCustomConnected(ctx) || customBaseUrl.isBlank() || model.isBlank())
+        ) return null
+        return try {
             val history = listOf(ChatMsg(role = "user", text = BRIEF_INSTRUCTION))
             chat(ctx, history, provider, model, consent, customBaseUrl, customAuthHeader, includeSignals)
                 .trim()
                 .ifBlank { null }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -678,48 +722,16 @@ class AiCoach(
         key: String?,
         history: List<ChatMsg>,
         systemPrompt: String,
+        authorizeRetry: () -> Unit,
         customAuthHeader: CustomAiAuthHeader = CustomAiAuthHeader.BEARER,
     ): String {
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        for (m in history) {
-            // OpenAI roles map 1:1 to "user"/"assistant".
-            messages.put(JSONObject().put("role", m.role).put("content", m.text))
-        }
-
-        val (code, text) = executeOpenAiCompatible(
-            provider = provider,
-            url = url,
-            model = model,
-            messages = messages,
-            key = key,
-            customAuthHeader = customAuthHeader,
-            modernParams = false,
+        val responseText = executeOpenAiCompatible(
+            provider, url, model, key, history, systemPrompt, customAuthHeader, authorizeRetry,
         )
-        val responseText = if (code in 200..299) {
-            text
-        } else if (code == 400 && shouldRetryOpenAiModernParams(text)) {
-            val (retryCode, retryText) = executeOpenAiCompatible(
-                provider = provider,
-                url = url,
-                model = model,
-                messages = messages,
-                key = key,
-                customAuthHeader = customAuthHeader,
-                modernParams = true,
-            )
-            if (retryCode !in 200..299) throw httpError(provider, retryCode, retryText)
-            retryText
-        } else {
-            throw httpError(provider, code, text)
-        }
 
         val json = parse(responseText)
         val firstChoice = json.optJSONArray("choices")?.optJSONObject(0)
-        val content = firstChoice
-            ?.optJSONObject("message")
-            ?.optString("content")
-            ?.trim()
+        val content = (firstChoice?.optJSONObject("message")?.opt("content") as? String)?.trim()
 
         // Empty assistant content on a 200: some OpenAI-compatible servers (notably a model set by hand
         // that the provider doesn't offer) return the real error INSIDE a 200 body rather than a 4xx, so
@@ -728,7 +740,7 @@ class AiCoach(
 
         // Local servers (notably Ollama) stop with finish_reason "length" at the context-window edge
         // and give NO error, keep the partial text and append the actionable notice so it isn't silent.
-        val truncated = firstChoice.optString("finish_reason").lowercase() == "length"
+        val truncated = firstChoice.optString("finish_reason").equals("length", ignoreCase = true)
         return if (truncated) content + TRUNCATION_NOTE else content
     }
 
@@ -736,36 +748,55 @@ class AiCoach(
         provider: AiProvider,
         url: String,
         model: String,
-        messages: JSONArray,
         key: String?,
+        history: List<ChatMsg>,
+        systemPrompt: String,
         customAuthHeader: CustomAiAuthHeader,
-        modernParams: Boolean,
-    ): Pair<Int, String> {
-        val body = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-        if (modernParams) {
-            // #1074: same 4096 cap as the standard path below. This modern-params leg fronts REASONING
-            // models, which count hidden thinking tokens against max_completion_tokens — so 900 starved
-            // them into truncated/empty replies even more readily. A cap, not a target.
-            body.put("max_completion_tokens", 4096)
-        } else {
-            body.put("temperature", 0.6)
-            // #1074: 900 truncated detailed coaching replies mid-sentence on cloud providers (the reporter
-            // hit it on a DeepSeek "pro" model). 4096 lets a full multi-section reply complete; it is a cap,
-            // not a target, so short answers are unaffected. Matches the Gemini leg's maxOutputTokens.
-            body.put("max_tokens", 4096)
+        authorizeRetry: () -> Unit,
+        onDelta: ((String) -> Unit)? = null,
+    ): String {
+        val messages = JSONArray()
+        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        for (m in history) {
+            messages.put(JSONObject().put("role", m.role).put("content", m.text))
         }
 
-        val builder = Request.Builder()
-            .url(url)
-            .addHeader("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON))
-        when (provider) {
-            AiProvider.CUSTOM -> applyCustomAuthHeader(builder, key, customAuthHeader)
-            else -> if (!key.isNullOrBlank()) builder.addHeader("Authorization", "Bearer $key")
+        fun send(modernParams: Boolean): Pair<Int, String> {
+            val body = JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+            // #1074: 4096 gives detailed replies and reasoning tokens room to complete.
+            if (modernParams) {
+                body.put("max_completion_tokens", 4096)
+            } else {
+                body.put("temperature", 0.6)
+                body.put("max_tokens", 4096)
+            }
+            if (onDelta != null) body.put("stream", true)
+
+            val builder = Request.Builder()
+                .url(url)
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON))
+            when (provider) {
+                AiProvider.CUSTOM -> applyCustomAuthHeader(builder, key, customAuthHeader)
+                else -> if (!key.isNullOrBlank()) builder.addHeader("Authorization", "Bearer $key")
+            }
+            val request = builder.build()
+            return if (onDelta == null) execute(request)
+            else executeStreaming(request, provider, onDelta)
         }
-        return execute(builder.build())
+
+        val modernFirst = provider == AiProvider.OPENAI && OPENAI_MODERN_PARAMS_FAMILY.matches(model)
+        val initial = send(modernParams = modernFirst)
+        val (code, text) = if (!modernFirst && initial.first == 400 && shouldRetryOpenAiModernParams(initial.second)) {
+            authorizeRetry()
+            send(modernParams = true)
+        } else {
+            initial
+        }
+        if (code !in 200..299) throw httpError(provider, code, text)
+        return text
     }
 
     private fun applyCustomAuthHeader(
@@ -781,11 +812,12 @@ class AiCoach(
     }
 
     private fun shouldRetryOpenAiModernParams(text: String): Boolean {
-        val detail = runCatching { parse(text).toString() }.getOrDefault(text).lowercase()
-        return detail.contains("max_completion_tokens") ||
-            detail.contains("max_tokens") ||
-            detail.contains("temperature") ||
-            detail.contains("unsupported")
+        val json = runCatching { JSONObject(text) }.getOrNull()
+        val error = json?.optJSONObject("error") ?: json
+        val param = (error?.opt("param") as? String)?.takeIf { it.isNotBlank() }
+        if (param != null) return OPENAI_TOKEN_OR_TEMPERATURE.matches(param)
+        val detail = json?.let(SseDeltas::errorMessage) ?: text
+        return OPENAI_TOKEN_OR_TEMPERATURE.containsMatchIn(detail)
     }
 
     /** Base for the Custom provider, the user's URL with any trailing slashes trimmed. */
@@ -937,9 +969,8 @@ class AiCoach(
     // K1: Streaming provider calls (SSE via OkHttp BufferedSource)
     // ---------------------------------------------------------------------------------------
 
-    /** Stream an OpenAI-compatible chat (OpenAI + Custom). Same body as [callOpenAiCompatible]'s
-     *  standard-params path, with `stream: true`. SSE parsed via [SseDeltas.openAiDelta]. */
-    private fun callOpenAiCompatibleStream(
+    /** Stream an OpenAI-compatible chat with the same parameter fallback as [callOpenAiCompatible]. */
+    internal fun callOpenAiCompatibleStream(
         provider: AiProvider,
         url: String,
         model: String,
@@ -948,26 +979,9 @@ class AiCoach(
         systemPrompt: String,
         onDelta: (String) -> Unit,
         customAuthHeader: CustomAiAuthHeader = CustomAiAuthHeader.BEARER,
+        authorizeRetry: () -> Unit = {},
     ) {
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        for (m in history) messages.put(JSONObject().put("role", m.role).put("content", m.text))
-
-        val body = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            .put("temperature", 0.6)
-            .put("max_tokens", 4096)
-            .put("stream", true)
-            .toString()
-
-        val builder = Request.Builder().url(url).addHeader("Content-Type", "application/json")
-            .post(body.toRequestBody(JSON))
-        when (provider) {
-            AiProvider.CUSTOM -> applyCustomAuthHeader(builder, key, customAuthHeader)
-            else -> if (!key.isNullOrBlank()) builder.addHeader("Authorization", "Bearer $key")
-        }
-        executeStreaming(builder.build(), provider, onDelta) { payload -> SseDeltas.openAiDelta(payload) }
+        executeOpenAiCompatible(provider, url, model, key, history, systemPrompt, customAuthHeader, authorizeRetry, onDelta)
     }
 
     /** Stream an Anthropic chat. Same body as [callAnthropic], with `stream: true`. SSE parsed
@@ -998,7 +1012,8 @@ class AiCoach(
             .post(body.toRequestBody(JSON))
             .build()
 
-        executeStreaming(request, provider, onDelta) { payload -> SseDeltas.anthropicDelta(payload) }
+        val (code, text) = executeStreaming(request, provider, onDelta)
+        if (code !in 200..299) throw httpError(provider, code, text)
     }
 
     /** Stream a Gemini chat via `:streamGenerateContent?alt=sse`. Same body as [callGemini].
@@ -1033,32 +1048,56 @@ class AiCoach(
             .post(body.toRequestBody(JSON))
             .build()
 
-        executeStreaming(request, provider, onDelta) { payload -> SseDeltas.geminiDelta(payload) }
+        val (code, text) = executeStreaming(request, provider, onDelta)
+        if (code !in 200..299) throw httpError(provider, code, text)
     }
 
-    /** Execute a streaming SSE request, reading the body line-by-line. For each `data:` payload
-     *  line, calls [extractDelta] to get the text chunk and passes it to [onDelta]. Same HTTP
-     *  error mapping as [execute]. K1. */
+    /** Stream text chunks to [onDelta] and return the HTTP status and any error response body. */
     private fun executeStreaming(
         request: Request,
         provider: AiProvider,
         onDelta: (String) -> Unit,
-        extractDelta: (String) -> String?,
-    ) {
+    ): Pair<Int, String> {
+        val wireProvider = when (provider) {
+            AiProvider.OPENAI -> SseProvider.OPEN_AI
+            AiProvider.CUSTOM -> SseProvider.CUSTOM
+            AiProvider.ANTHROPIC -> SseProvider.ANTHROPIC
+            AiProvider.GEMINI -> SseProvider.GEMINI
+        }
         try {
             http.newCall(request).execute().use { resp ->
-                if (resp.code !in 200..299) {
-                    val body = resp.body?.string().orEmpty()
-                    throw httpError(provider, resp.code, body)
-                }
+                if (!resp.isSuccessful) return resp.code to resp.body?.string().orEmpty()
                 val source = resp.body?.source()
                     ?: throw Exception("The provider returned an empty streaming response.")
-                while (!source.exhausted()) {
+                var truncated = false
+                var hasText = false
+                while (true) {
                     val line = source.readUtf8Line() ?: break
+                    // Some compatible gateways return a regular JSON error body with HTTP 200.
+                    if (line.trimStart().startsWith('{')) {
+                        val detail = extractApiErrorMessage(line + "\n" + source.readUtf8())
+                            ?: "Expected a streaming reply."
+                        throw Exception("${provider.displayName} returned a streaming error. $detail")
+                    }
                     val payload = SseDeltas.dataPayload(fromLine = line) ?: continue
-                    val delta = extractDelta(payload) ?: continue
-                    onDelta(delta)
+                    val event = SseDeltas.event(payload, wireProvider) ?: continue
+                    if (event.error != null) {
+                        throw Exception("${provider.displayName} returned a streaming error. ${event.error}")
+                    }
+                    truncated = truncated || event.truncated
+                    event.text?.let { delta ->
+                        hasText = hasText || delta.isNotBlank()
+                        onDelta(delta)
+                    }
+                    if (event.done) break
                 }
+                if (truncated) {
+                    if (!hasText) {
+                        throw Exception("${provider.displayName} reached the output limit before returning a reply.")
+                    }
+                    onDelta(TRUNCATION_NOTE)
+                }
+                return resp.code to ""
             }
         } catch (e: java.net.UnknownHostException) {
             throw Exception("No internet connection. The coach needs a connection to reach the provider.")
@@ -1132,12 +1171,7 @@ class AiCoach(
     /** Pull the provider's error message out of an error JSON body, if present. */
     private fun extractApiErrorMessage(body: String): String? {
         if (body.isBlank()) return null
-        return runCatching {
-            val obj = JSONObject(body)
-            // Both providers wrap errors as {"error": {"message": "..."}} (OpenAI) or
-            // {"type":"error","error":{"message":"..."}} (Anthropic).
-            obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-        }.getOrNull()
+        return runCatching { SseDeltas.errorMessage(JSONObject(body)) }.getOrNull()
     }
 
     /** Parse a successful response body, turning malformed JSON into a clear error. */
@@ -1192,6 +1226,13 @@ class AiCoach(
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val OPENAI_TOKEN_OR_TEMPERATURE = Regex(
+            """\b(?:max_tokens|max_completion_tokens|temperature)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val OPENAI_CHAT_FAMILY = Regex("""(?:gpt-\d[\w.-]*|o\d+(?:-[\w.-]+)?)""")
+        private val OPENAI_MODERN_PARAMS_FAMILY = Regex("""(?:gpt-[56]|o\d+)(?:[.-][\w.-]+)?""")
+        private val OPENAI_OTHER_ENDPOINTS = setOf("transcribe", "realtime", "tts", "codex", "instruct")
 
         /**
          * Whether an HTTP status means the stored key itself was turned away, as opposed to the
@@ -1273,16 +1314,16 @@ class AiCoach(
                 for (i in 0 until data.length()) {
                     val id = data.optJSONObject(i)?.optString("id")?.trim().orEmpty()
                     if (id.isEmpty()) continue
-                    val keep = when (provider) {
-                        AiProvider.OPENAI -> id.startsWith("gpt") || id.startsWith("o")
-                        AiProvider.ANTHROPIC, AiProvider.CUSTOM -> true
-                        AiProvider.GEMINI -> true
+                    if (provider != AiProvider.OPENAI ||
+                        (OPENAI_CHAT_FAMILY.matches(id) && id.split('-').none { it in OPENAI_OTHER_ENDPOINTS })
+                    ) {
+                        ids.add(id)
                     }
-                    if (keep) ids.add(id)
                 }
                 return ids.distinct()
             }
 
+            if (provider != AiProvider.CUSTOM) return emptyList()
             val catalog = json.optJSONArray("catalog") ?: return emptyList()
             val ids = ArrayList<String>()
             for (i in 0 until catalog.length()) {

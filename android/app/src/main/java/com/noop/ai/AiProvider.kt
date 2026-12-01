@@ -29,10 +29,8 @@ enum class AiProvider(
         // (#400), so this list is bumped by hand. The live /models refresh stays the authority for
         // anything released after this.
         //
-        // The reasoning tiers (o3, o4-mini) and the GPT-5 family reject `temperature` and
-        // `max_tokens`. Nothing special is needed for them here: [AiCoach] sends the classic
-        // parameters and, on a 400 naming one of them, retries with `max_completion_tokens` and no
-        // temperature. One extra round trip on the first message, not a per-model table to maintain.
+        // Both response modes in [AiCoach] use max_completion_tokens for GPT-5, GPT-6 and o-series
+        // models. Compatible endpoints can also request this format in a parameter error.
         // Twin of the Swift `AIProvider.modelOptions`.
         models = listOf(
             "gpt-5",

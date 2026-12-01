@@ -130,6 +130,7 @@ private fun CoachSetup(vm: CoachViewModel) {
     // auth. The wearer saw a button do nothing. The chat has had one since the beginning; this is the
     // half that was missing.
     val error by vm.error.collectAsStateWithLifecycle()
+    val modelRefreshFailure by vm.modelRefreshFailure.collectAsStateWithLifecycle()
     var keyInput by remember { mutableStateOf("") }
     val isCustom = provider == AiProvider.CUSTOM
 
@@ -252,7 +253,7 @@ private fun CoachSetup(vm: CoachViewModel) {
 
             // Whatever the last attempt from THIS card ran into. No repair affordance beside it:
             // unlike the chat, the key field is already on screen, which is the whole point of the card.
-            val errorMsg = error
+            val errorMsg = error ?: modelRefreshFailure?.message
             if (errorMsg != null) {
                 Text(
                     errorMsg,
@@ -868,7 +869,7 @@ internal fun RefreshModelsButton(
 // MARK: - Key field
 
 @Composable
-private fun CoachKeyField(
+internal fun CoachKeyField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,

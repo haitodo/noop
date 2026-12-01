@@ -11,14 +11,17 @@ import com.noop.ai.AiKeyStore
 import com.noop.ai.AiProvider
 import com.noop.ai.ChatMsg
 import com.noop.ai.CustomAiAuthHeader
+import com.noop.ai.coachHistoryScope
 import com.noop.R
 import com.noop.data.CoachMessageRow
 import com.noop.data.JournalEntry
 import com.noop.data.WhoopDatabase
 import com.noop.data.WhoopRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -92,6 +95,11 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     /** True while a live model-list fetch is in flight; the UI disables the Refresh action. */
     val refreshingModels: StateFlow<Boolean> = _refreshingModels.asStateFlow()
 
+    internal data class ModelRefreshFailure(val message: String, val keyRejected: Boolean)
+
+    private val _modelRefreshFailure = MutableStateFlow<ModelRefreshFailure?>(null)
+    internal val modelRefreshFailure = _modelRefreshFailure.asStateFlow()
+
     private val _consent = MutableStateFlow(AiKeyStore.readConsent(app.applicationContext))
     /** Explicit permission for the coach to read & send the user's data. Off by default. */
     val consent: StateFlow<Boolean> = _consent.asStateFlow()
@@ -150,11 +158,13 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     /** Update (and persist) the Custom provider's base URL as the user types. */
     fun setCustomBaseUrl(ctx: Context, url: String) {
         _customBaseUrl.value = url
+        _modelRefreshFailure.value = null
         AiKeyStore.saveCustomBaseUrl(ctx, url)
     }
 
     fun setCustomAuthHeader(ctx: Context, header: CustomAiAuthHeader) {
         _customAuthHeader.value = header
+        _modelRefreshFailure.value = null
         AiKeyStore.saveCustomAuthHeader(ctx, header)
     }
 
@@ -204,7 +214,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     // MARK: - Key gate
 
     /** True when a non-blank API key is stored. The UI shows the chat only when this is true. */
-    fun hasKey(ctx: Context): Boolean = AiKeyStore.hasKey(ctx)
+    fun hasKey(ctx: Context): Boolean = AiKeyStore.read(ctx, _provider.value) != null
 
     /**
      * True once the coach can actually send: a stored key for the cloud providers, or, for the
@@ -226,6 +236,9 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         // the request. Harmless while nothing rendered it on this card; wrong now that something does.
         _error.value = null
         _keyRejected.value = false
+        _modelRefreshFailure.value = null
+        _messages.value = emptyList()
+        conversationDay = null
         _provider.value = p
         AiKeyStore.saveProvider(ctx, p)
         val resolved = AiKeyStore.readModel(ctx, p)
@@ -251,56 +264,42 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Best-effort: fetch the current provider's live model list using the saved key and merge
-     * the returned ids into [availableModels] (curated ids first, then any new live ids). Never
-     * throws and never changes the current selection; a failure simply leaves the list as-is.
+     * Refresh the current provider's live models. A manual failure keeps the catalogue and
+     * reports the reason in the model picker.
      */
     fun refreshModels(ctx: Context, silent: Boolean = false) {
         if (_refreshingModels.value) return
         val appCtx = ctx.applicationContext
+        if (!NoopPrefs.coachEnabled(appCtx)) return
         val p = _provider.value
         val url = _customBaseUrl.value
-        // Clear before trying, not only on success. The setup card renders this now, so without it a
-        // stale message from the previous attempt would sit under a refresh that has just succeeded.
-        //
-        // [silent] leaves the error surface entirely alone, in both directions. An automatic refresh
-        // must not wipe a message the user is still reading, and must not raise one they never asked
-        // for: they opened a settings screen, they did not ask this provider anything. Matches the
-        // save/restore the Swift twin does around `refreshModels()`.
-        if (!silent) {
-            _error.value = null
-            _keyRejected.value = false
-        }
+        val authHeader = _customAuthHeader.value
+        val keyVersion = _keyVersion.value
+        fun sameConnection(): Boolean = p == _provider.value && keyVersion == _keyVersion.value &&
+            (p != AiProvider.CUSTOM || (url == _customBaseUrl.value && authHeader == _customAuthHeader.value))
+
+        if (!silent) _modelRefreshFailure.value = null
         _refreshingModels.value = true
         viewModelScope.launch {
             try {
-                val live = aiCoach.fetchModels(appCtx, p, url, _customAuthHeader.value)
-                if (p == _provider.value) {
+                val live = aiCoach.fetchModels(appCtx, p, url, authHeader)
+                if (sameConnection()) {
                     val merged = (_availableModels.value + live).distinct()
                     _availableModels.value = merged
                     // For Custom there's no curated/default model, adopt the first the server lists.
                     if (p == AiProvider.CUSTOM && _model.value.isBlank() && merged.isNotEmpty()) {
                         selectModel(appCtx, merged.first())
                     }
-                    // Stamp only on a pull that actually returned something, so a provider that is
-                    // down does not buy itself a week of silence from [refreshModelsIfStale]. An empty
-                    // list is a failed pull in substance even though the call returned: a 200 with no
-                    // models is what a misconfigured proxy or a changed API looks like, and stamping it
-                    // would freeze the catalogue for a week with nothing to show for it. The Swift twin
-                    // reaches the same point through its `guard !ids.isEmpty`.
-                    if (live.isNotEmpty()) {
-                        NoopPrefs.setCoachModelsRefreshedAt(appCtx, p.name, System.currentTimeMillis())
-                    }
+                    NoopPrefs.setCoachModelsRefreshedAt(appCtx, p.name, System.currentTimeMillis())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // Best-effort about the LIST: whatever we already have stays. But a key the provider
-                // turned away is not a list problem, and swallowing it left Refresh looking like it
-                // simply did nothing. Refresh is one of the two places a wrong key shows itself, so it
-                // now says so and opens the field to fix it. Every other failure stays quiet, which is
-                // what "best-effort" was protecting. Mirrors the typed catch in Swift refreshModels.
-                if (!silent && e is AiKeyRejectedException) {
-                    _error.value = e.message
-                    _keyRejected.value = true
+                if (!silent && sameConnection()) {
+                    _modelRefreshFailure.value = ModelRefreshFailure(
+                        message = e.message ?: appCtx.getString(R.string.ja_ext_g08_coach_error_generic),
+                        keyRejected = e is AiKeyRejectedException,
+                    )
                 }
             } finally {
                 _refreshingModels.value = false
@@ -380,6 +379,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         AiKeyStore.save(ctx, key)
         _error.value = null
         _keyRejected.value = false
+        _modelRefreshFailure.value = null
         _keyVersion.value += 1
         // #288: do NOT auto-fetch the provider's model list on key-save. For a cloud provider that GET hits
         // the provider the MOMENT a key is saved (leaking IP + request timing + key-validity) — before the
@@ -397,6 +397,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         conversationDay = null
         _error.value = null
         _keyRejected.value = false
+        _modelRefreshFailure.value = null
         _keyVersion.value += 1
     }
 
@@ -412,6 +413,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         conversationDay = null
         _error.value = null
         _keyRejected.value = false
+        _modelRefreshFailure.value = null
         _keyVersion.value += 1
     }
 
@@ -424,7 +426,13 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     /** Append [msg] to the transcript, trimming to the newest [MAX_STORED_MESSAGES] so the in-memory list
      *  (and the Compose transcript) stays bounded over a long-lived session. (parity with Swift) */
     private fun appendMessage(msg: ChatMsg) {
-        _messages.value = (_messages.value + msg).takeLast(MAX_STORED_MESSAGES)
+        _messages.update { (it + msg).takeLast(MAX_STORED_MESSAGES) }
+    }
+
+    private fun updateReply(id: String, text: String) {
+        _messages.update { messages ->
+            messages.map { if (it.id == id) it.copy(text = text) else it }
+        }
     }
 
     /**
@@ -438,6 +446,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     fun send(ctx: Context, text: String) {
         val question = text.trim()
         if (question.isEmpty() || _sending.value) return
+        val appCtx = ctx.applicationContext
 
         // The master switch, checked at the EGRESS rather than only on the routes in. Every way into this
         // screen is gated, but "gated everywhere I thought of" is what #2254 already got wrong once: a
@@ -448,7 +457,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         //
         // Before any state is touched, so there is no placeholder turn to unwind and the typed question
         // stays in the composer.
-        if (!NoopPrefs.coachEnabled(ctx.applicationContext)) return
+        if (!NoopPrefs.coachEnabled(appCtx) || !isConfigured(appCtx)) return
 
         // A transcript from an earlier local day is retired before the new turn is appended. The
         // ViewModel outlives a night (Android keeps the process around for days), so without this the
@@ -461,70 +470,61 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         retireStaleConversationIfNeeded()
         conversationDay = LocalDate.now().toEpochDay()
 
-        val appCtx = ctx.applicationContext
+        val provider = _provider.value
+        val model = _model.value
+        val customUrl = _customBaseUrl.value
+        val customHeader = _customAuthHeader.value
+        val consentNow = AiKeyStore.readConsent(appCtx)
+        val includeSignals = consentNow && NoopPrefs.coachSignals(appCtx)
+        val scope = coachHistoryScope(provider, customUrl, consentNow, includeSignals)
+        _consent.value = consentNow
         _error.value = null
-        appendMessage(ChatMsg(role = "user", text = question))
+        _keyRejected.value = false
+        val turn = ChatMsg(role = "user", text = question, contextScope = scope)
+        appendMessage(turn)
         _sending.value = true
 
         // K1: append a placeholder assistant message, then mutate its text as chunks arrive.
-        val placeholderId = java.util.UUID.randomUUID().toString()
-        appendMessage(ChatMsg(id = placeholderId, role = "assistant", text = ""))
+        val reply = ChatMsg(role = "assistant", text = "", contextScope = scope)
+        appendMessage(reply)
+        val history = _messages.value.dropLast(1)
         var accumulated = ""
 
         viewModelScope.launch {
             try {
-                // Re-read the stored grant rather than trusting the copy this instance was built
-                // with. Consent is editable from CoachSettingsScreen, and the system prompt already
-                // works this way (`resolveSystemPrompt` is read fresh per send); a revoked grant
-                // must not be able to survive in memory on the one call that egresses data.
-                val consentNow = AiKeyStore.readConsent(appCtx)
-                _consent.value = consentNow
                 aiCoach.chatStream(
                     ctx = appCtx,
-                    history = _messages.value.dropLast(1), // exclude the placeholder
-                    provider = _provider.value,
-                    model = _model.value,
+                    history = history,
+                    provider = provider,
+                    model = model,
                     consent = consentNow,
-                    customBaseUrl = _customBaseUrl.value,
-                    customAuthHeader = _customAuthHeader.value,
-                    includeSignals = consentNow && NoopPrefs.coachSignals(appCtx),
+                    customBaseUrl = customUrl,
+                    customAuthHeader = customHeader,
+                    includeSignals = includeSignals,
                 ) { delta ->
                     accumulated += delta
-                    // Replace the placeholder's text with the accumulated stream so far.
-                    _messages.value = _messages.value.map { msg ->
-                        if (msg.id == placeholderId) ChatMsg(id = placeholderId, role = "assistant", text = accumulated)
-                        else msg
-                    }
+                    updateReply(reply.id, accumulated)
                 }
                 // Finalize: trim whitespace. If the stream produced nothing, show "(no reply)".
-                val clean = accumulated.trim()
-                _messages.value = _messages.value.map { msg ->
-                    if (msg.id == placeholderId) {
-                        ChatMsg(id = placeholderId, role = "assistant",
-                                text = if (clean.isEmpty()) getApplication<Application>().getString(R.string.coach_no_reply) else clean)
-                    } else msg
-                }
+                updateReply(reply.id, accumulated.trim().ifEmpty { appCtx.getString(R.string.coach_no_reply) })
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (_messages.value.none { it.id == reply.id }) return@launch
                 val partial = accumulated.trim()
                 if (partial.isNotEmpty()) {
-                    _messages.value = _messages.value.map { msg ->
-                        if (msg.id == placeholderId) {
-                            ChatMsg(id = placeholderId, role = "assistant",
-                                    text = getApplication<Application>().getString(R.string.coach_stream_interrupted, partial))
-                        } else msg
-                    }
+                    updateReply(reply.id, appCtx.getString(R.string.coach_stream_interrupted, partial))
                 } else {
-                    // No text received at all — remove the empty placeholder.
-                    _messages.value = _messages.value.filterNot { it.id == placeholderId }
+                    _messages.update { messages -> messages.filterNot { it.id == reply.id } }
                 }
-                _error.value = e.message ?: getApplication<Application>().getString(R.string.ja_ext_g08_coach_error_generic)
+                _error.value = e.message ?: appCtx.getString(R.string.ja_ext_g08_coach_error_generic)
                 // Typed, never text-matched: the message is localized and the type is not.
                 _keyRejected.value = e is AiKeyRejectedException
             } finally {
                 _sending.value = false
                 // K2: persist once the turn is fully settled (success, mid-stream error, or empty-
                 // stream removal) — not per streamed chunk, so a long reply doesn't hammer the store.
-                persistMessages()
+                if (_messages.value.any { it.id == turn.id }) persistMessages()
             }
         }
     }
@@ -543,7 +543,11 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         if (didLoadPersistedMessages) return
         didLoadPersistedMessages = true
         if (_messages.value.isNotEmpty()) return
+        val provider = _provider.value
+        val keyVersion = _keyVersion.value
         val rows = runCatching { coachDao.coachMessages() }.getOrDefault(emptyList())
+            .filter { it.provider == provider.name }
+        if (_messages.value.isNotEmpty() || provider != _provider.value || keyVersion != _keyVersion.value) return
         if (rows.isEmpty()) return
         // Recover the day this transcript was last written on FROM THE ROWS. [conversationDay] lives in
         // memory, so a process restart brought it back null, and `isStaleConversation(null, ...)` is
@@ -554,7 +558,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
         // deleted here and a transcript is never destroyed by merely opening the screen.
         if (isStaleConversation(lastDay, LocalDate.now().toEpochDay())) return
         _messages.value = rows.sortedBy { it.orderIndex }
-            .map { ChatMsg(id = it.id, role = it.role, text = it.text) }
+            .map { ChatMsg(id = it.id, role = it.role, text = it.text, contextScope = it.contextScope) }
         conversationDay = lastDay
     }
 
@@ -590,6 +594,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
                 CoachMessageRow(
                     id = m.id, role = m.role, text = m.text, provider = providerId,
                     createdAt = System.currentTimeMillis() / 1000, orderIndex = index,
+                    contextScope = m.contextScope,
                 )
             }
             runCatching { coachDao.replaceCoachMessages(rows) }
@@ -685,21 +690,29 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     fun generateBriefNow(ctx: Context) {
         if (_briefGenerating.value) return
         val appCtx = ctx.applicationContext
+        val provider = _provider.value
+        val keyVersion = _keyVersion.value
         _briefGenerating.value = true
         _briefStatus.value = null
         viewModelScope.launch {
-            val text = CoachBriefScheduler.generateNow(appCtx)
-            if (text != null) {
-                // Still appends unconditionally onto TODAY's transcript; it just doesn't append onto
-                // yesterday's, which the day boundary has already retired everywhere else.
-                retireStaleConversationIfNeeded()
-                appendMessage(ChatMsg(role = "assistant", text = getApplication<Application>().getString(R.string.coach_today_brief_format, text)))
-                conversationDay = LocalDate.now().toEpochDay()
-                persistMessages()
-            } else {
-                _briefStatus.value = getApplication<Application>().getString(R.string.ja_ext_g08_coach_brief_generate_failed)
+            try {
+                val brief = CoachBriefScheduler.generateNow(appCtx)
+                if (provider != _provider.value || keyVersion != _keyVersion.value) return@launch
+                if (brief != null) {
+                    retireStaleConversationIfNeeded()
+                    appendMessage(ChatMsg(
+                        role = "assistant",
+                        text = appCtx.getString(R.string.coach_today_brief_format, brief.text),
+                        contextScope = brief.contextScope,
+                    ))
+                    conversationDay = LocalDate.now().toEpochDay()
+                    persistMessages()
+                } else {
+                    _briefStatus.value = appCtx.getString(R.string.ja_ext_g08_coach_brief_generate_failed)
+                }
+            } finally {
+                _briefGenerating.value = false
             }
-            _briefGenerating.value = false
         }
     }
 
@@ -712,8 +725,12 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
      *  was blocked by today's — the half of #2087 that does not need a typed turn to reproduce. */
     fun consumeScheduledBriefIfAny(ctx: Context) {
         if (_messages.value.isNotEmpty()) return
-        val text = CoachBriefSettings.from(ctx.applicationContext).consumeStoredBrief() ?: return
-        appendMessage(ChatMsg(role = "assistant", text = getApplication<Application>().getString(R.string.coach_today_brief_format, text)))
+        val brief = CoachBriefSettings.from(ctx.applicationContext).consumeStoredBrief() ?: return
+        appendMessage(ChatMsg(
+            role = "assistant",
+            text = ctx.getString(R.string.coach_today_brief_format, brief.text),
+            contextScope = brief.contextScope,
+        ))
         conversationDay = LocalDate.now().toEpochDay()
         persistMessages()
     }

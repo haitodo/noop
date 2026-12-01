@@ -1,18 +1,8 @@
 package com.noop.analytics
 
-import org.json.JSONArray
 import org.json.JSONObject
 
-// SseDeltas.kt — pure SSE delta parsing for AI provider streaming.
-//
-// The verifiable core of K1 (streaming): given one SSE `data:` payload, extract the text delta
-// for the provider's wire shape. Pure + deterministic so it is unit-testable without a network,
-// and byte-identical to the Swift twin `StrandAnalytics.SseDeltas`. The streaming HTTP glue
-// (OkHttp source / URLSession.bytes) is thin and calls into these pure functions per line.
-//
-// No network, no I/O — only org.json (Android core). The anonymity / no-raw-egress posture is
-// unchanged: streaming changes transport, not payload.
-
+/** Parses text, completion signals and provider errors from SSE data payloads. */
 object SseDeltas {
 
     /** The SSE stream terminator sent by OpenAI-compatible servers. */
@@ -38,54 +28,77 @@ object SseDeltas {
     /** True when a data payload is the `[DONE]` terminator (OpenAI-compatible). Pure. */
     fun isDone(payload: String): Boolean = payload.trim() == DONE_MARKER
 
-    // MARK: - Per-provider delta extraction
+    internal data class Event(
+        val text: String? = null,
+        val error: String? = null,
+        val truncated: Boolean = false,
+        val done: Boolean = false,
+    )
+
+    internal fun event(payload: String, provider: SseProvider): Event? {
+        if (isDone(payload)) return Event(done = true)
+        val json = runCatching { JSONObject(payload) }.getOrNull() ?: return null
+        if (!json.isNull("error") || json.optString("type") == "error") {
+            return Event(error = errorMessage(json) ?: "The provider reported a streaming error.")
+        }
+
+        return when (provider) {
+            SseProvider.OPEN_AI, SseProvider.CUSTOM -> {
+                val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return null
+                Event(
+                    text = choice.optJSONObject("delta")?.opt("content").nonEmptyText(),
+                    truncated = choice.optString("finish_reason") == "length",
+                )
+            }
+            SseProvider.GEMINI -> {
+                val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return null
+                val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
+                val text = buildString {
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            parts.optJSONObject(i)?.opt("text").nonEmptyText()?.let { append(it) }
+                        }
+                    }
+                }
+                Event(text = text.nonEmptyText(), truncated = candidate.optString("finishReason") == "MAX_TOKENS")
+            }
+            SseProvider.ANTHROPIC -> {
+                val delta = json.optJSONObject("delta")
+                when (json.optString("type")) {
+                    "content_block_delta" -> if (delta?.optString("type") == "text_delta") {
+                        Event(text = delta.opt("text").nonEmptyText())
+                    } else null
+                    "message_delta" -> Event(truncated = delta?.optString("stop_reason") == "max_tokens")
+                    "message_stop" -> Event(done = true)
+                    else -> null
+                }
+            }
+        }
+    }
+
+    internal fun errorMessage(json: JSONObject): String? {
+        val error = json.opt("error")
+        val message = if (error is JSONObject) error.opt("message") else error
+        return (message as? String)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun Any?.nonEmptyText(): String? = (this as? String)?.takeIf { it.isNotEmpty() }
 
     /** Extract the text delta from an OpenAI-compatible SSE data payload.
      *  Shape: `{"choices":[{"delta":{"content":"hello"}}]}` → `"hello"`.
      *  Returns null for a `[DONE]` line, a payload with no choices, or a non-content delta.
      *  Pure; byte-twin of Swift `openAiDelta`. */
-    fun openAiDelta(payload: String): String? {
-        if (isDone(payload)) return null
-        return try {
-            val obj = JSONObject(payload)
-            val choices = obj.optJSONArray("choices") ?: return null
-            val first = choices.optJSONObject(0) ?: return null
-            val delta = first.optJSONObject("delta") ?: return null
-            delta.optString("content").takeIf { it.isNotEmpty() }
-        } catch (e: Exception) { null }
-    }
+    fun openAiDelta(payload: String): String? = event(payload, SseProvider.OPEN_AI)?.text
 
     /** Extract the text delta from a Gemini SSE data payload (`:streamGenerateContent?alt=sse`).
      *  Shape: `{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}` → `"hello"`.
      *  Pure; byte-twin of Swift `geminiDelta`. */
-    fun geminiDelta(payload: String): String? {
-        return try {
-            val obj = JSONObject(payload)
-            val candidates = obj.optJSONArray("candidates") ?: return null
-            val first = candidates.optJSONObject(0) ?: return null
-            val content = first.optJSONObject("content") ?: return null
-            val parts = content.optJSONArray("parts") ?: return null
-            val sb = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val text = parts.optJSONObject(i)?.optString("text")
-                if (!text.isNullOrEmpty()) sb.append(text)
-            }
-            sb.toString().takeIf { it.isNotEmpty() }
-        } catch (e: Exception) { null }
-    }
+    fun geminiDelta(payload: String): String? = event(payload, SseProvider.GEMINI)?.text
 
     /** Extract the text delta from an Anthropic SSE data payload.
      *  Shape: `{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}` → `"hello"`.
      *  Returns null for non-text-delta events. Pure; byte-twin of Swift `anthropicDelta`. */
-    fun anthropicDelta(payload: String): String? {
-        return try {
-            val obj = JSONObject(payload)
-            if (obj.optString("type") != "content_block_delta") return null
-            val delta = obj.optJSONObject("delta") ?: return null
-            if (delta.optString("type") != "text_delta") return null
-            delta.optString("text").takeIf { it.isNotEmpty() }
-        } catch (e: Exception) { null }
-    }
+    fun anthropicDelta(payload: String): String? = event(payload, SseProvider.ANTHROPIC)?.text
 
     // MARK: - Full-stream reassembly (test helper)
 
@@ -95,16 +108,10 @@ object SseDeltas {
     fun reassemble(lines: List<String>, provider: SseProvider): String {
         val sb = StringBuilder()
         for (line in lines) {
-            val payload = SseDeltas.dataPayload(fromLine = line)
-            if (payload == null) continue
-            val delta: String? = if (provider == SseProvider.OPEN_AI || provider == SseProvider.CUSTOM) {
-                SseDeltas.openAiDelta(payload)
-            } else if (provider == SseProvider.GEMINI) {
-                SseDeltas.geminiDelta(payload)
-            } else {
-                SseDeltas.anthropicDelta(payload)
-            }
-            if (delta != null) sb.append(delta)
+            val payload = dataPayload(fromLine = line) ?: continue
+            val parsed = event(payload, provider) ?: continue
+            if (parsed.done || parsed.error != null) break
+            parsed.text?.let { sb.append(it) }
         }
         return sb.toString()
     }
