@@ -82,7 +82,10 @@ object SleepStageHealer {
         )
         // Only read when the refinement might actually use it — no point paying for it on the (default) off path.
         val steps = if (useMotionAwareWake) repo.stepSamples(deviceId, lo, hi, IntelligenceEngine.STREAM_LIMIT) else emptyList()
-        return restageFromSamples(start, end, grav, hr, rr, resp, useExperimentalSleepV2, steps, useMotionAwareWake)
+        val wristOff = AnalyticsEngine.offWristIntervals(
+            repo.events(deviceId, lo, hi, IntelligenceEngine.STREAM_LIMIT), hi, hr,
+        )
+        return restageFromSamples(start, end, grav, hr, rr, resp, useExperimentalSleepV2, steps, useMotionAwareWake, wristOff)
     }
 
     /**
@@ -123,6 +126,7 @@ object SleepStageHealer {
         // just ran, reclassifying a hot-but-still wake segment to light. Default false, self-gated on
         // observed density either way — see [WakeMotionRefinement].
         useMotionAwareWake: Boolean = false,
+        wristOff: List<Pair<Long, Long>> = emptyList(),
     ): String? {
         if (!isDense(grav, start, end)) return null
         val segs = if (useExperimentalSleepV2) {
@@ -131,7 +135,8 @@ object SleepStageHealer {
             SleepStager.stageSession(start = start, end = end, grav = grav, hr = hr, rr = rr, resp = resp)
         }
         val refined = WakeMotionRefinement.apply(segs, grav, steps, useMotionAwareWake)
-        return AnalyticsEngine.encodeStages(refined)
+        val excluded = SleepStager.stagingExclusions(SleepStager.Period("sleep", start, end), hr, wristOff)
+        return AnalyticsEngine.encodeStages(SleepStager.excludeIntervals(refined, excluded))
     }
 
     /**

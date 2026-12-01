@@ -335,4 +335,6 @@ data class DayResult(
      * defaulted so every existing construction site is unchanged. Mirrors Swift `DayResult.mainNightBlocks`.
      */
     val mainNightBlocks: List<SleepStageTotals.NightBlock> = emptyList(),
+    /** Locally staged sessions that can correct an older cached hypnogram on rescore. */
+    val restagedStarts: Set<Long> = emptySet(),
 )

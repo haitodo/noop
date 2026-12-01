@@ -77,7 +77,7 @@ object SleepStagerV2 {
         // clipped window, so neither walks the whole multi-day (~54 h / 200 k-sample) stream. `features()`
         // only ever reads seconds in [start − PAD_LO, end + PAD_HI): the farthest-reaching feature is the
         // 11-min HR-flatness std `stdOfSeconds(e − 330, e + 30 + 360)`, whose loop touches `e − 330` at the
-        // low edge (smallest epoch start `e == firstE ≥ start` → ≥ start − 330) and `e + 389` at the high
+        // low edge (the first aligned epoch can start up to 29 s before start) and `e + 389` at the high
         // edge (largest `e ≤ end − 1` → ≤ end + 388); the 5-min std (±150/180) and the RSA beat window
         // (e − 90 … e + 120) are strictly inside that. PAD_LO/PAD_HI add a full-epoch (30 s) safety margin
         // over those exact reaches, so EVERY second any feature consults is still present — samples outside
@@ -137,18 +137,22 @@ object SleepStagerV2 {
         val rrS = rr.sortedBy { it.ts }
 
         val feats = features(start, end, gravS, hrS, rrS)
-        if (feats.isEmpty()) return listOf(StageSegment(start = start, end = end, stage = "light"))
-        val labels = stageEpochs(feats)
+        if (feats.isEmpty()) return emptyList()
+        // A short, observed lead-in shares the adjacent full epoch's label as on the dense
+        // path. Its partial feature window must not skew the night's normalisation.
+        val firstFull = if (feats.size > 1 && feats.first().start < start &&
+            feats[1].start == feats.first().start + 30) 1 else 0
+        val labels = stageEpochs(feats.subList(firstFull, feats.size))
 
-        // Tile [start, end] with one segment per staged epoch. The first segment back-fills [start, firstEpoch)
-        // and the last extends to `end`. "awake" is renamed to the canonical "wake" used by V1 / StageSegment.
+        // A skipped epoch has no measurements. Leave a hole in the timestamped hypnogram.
         val segments = ArrayList<StageSegment>()
         for ((i, f) in feats.withIndex()) {
-            val stage = if (labels[i] == "awake") "wake" else labels[i]
-            val segStart = if (i == 0) start else f.start
-            val segEnd = if (i == feats.size - 1) end else feats[i + 1].start
+            val label = labels[maxOf(0, i - firstFull)]
+            val stage = if (label == "awake") "wake" else label
+            val segStart = maxOf(start, f.start)
+            val segEnd = minOf(end, f.start + 30)
             val last = segments.lastOrNull()
-            if (last != null && last.stage == stage) {
+            if (last != null && last.stage == stage && last.end == segStart) {
                 segments[segments.size - 1].end = segEnd
             } else {
                 segments.add(StageSegment(start = segStart, end = segEnd, stage = stage))
@@ -195,7 +199,30 @@ object SleepStagerV2 {
      * Internal so the predicate test can call it, matching the Swift `motionQuiescent` visibility.
      */
     internal fun motionQuiescent(f: Epoch): Boolean =
-        f.moveFrac <= 0.0 && f.jerkMax <= f.jerkScale * jerkFloorGateMult
+        f.withinEpochMotion && f.moveFrac == 0.0 && f.jerkMax <= f.jerkScale * jerkFloorGateMult
+
+    /** Whether most staging epochs lack two distinct seconds of motion observations. */
+    internal fun hasSparseEpochMotion(start: Long, end: Long, gravity: List<GravitySample>): Boolean {
+        if (end <= start) return true
+        val firstEpoch = Math.floorDiv(start, 30L)
+        val epochs = (Math.floorDiv(end - 1, 30L) - firstEpoch + 1).toInt()
+        val firstSecond = IntArray(epochs) { -1 }
+        var paired = 0
+        for (g in gravity) {
+            if (g.ts < start || g.ts >= end) continue
+            val epoch = (Math.floorDiv(g.ts, 30L) - firstEpoch).toInt()
+            val second = Math.floorMod(g.ts, 30L).toInt()
+            when (firstSecond[epoch]) {
+                -1 -> firstSecond[epoch] = second
+                30, second -> continue
+                else -> {
+                    firstSecond[epoch] = 30   // This epoch already has a pair.
+                    if (++paired * 2 >= epochs) return false
+                }
+            }
+        }
+        return true
+    }
 
     /** Weight of the RSA respiration-regularity term (regular → deep, irregular → REM). */
     private const val respWeight = 0.6
@@ -237,7 +264,7 @@ object SleepStagerV2 {
         val hr: Double?,        // epoch-mean HR (bpm)
         val hrVar: Double?,     // std of per-second HR over a centred 5-min window
         val hrFlat11: Double?,  // std of per-second HR over a centred 11-min window (deep/light separator)
-        val moveFrac: Double,   // fraction of in-epoch per-second jerks above the night-relative move threshold
+        val moveFrac: Double?,  // null when there is no pair of gravity observations to compare
         val jerkMax: Double,    // peak in-epoch per-second jerk (g) — wake is bursty
         val respReg: Double?,   // RSA spectral peakedness in the 0.15–0.40 Hz band (breathing regularity)
         val clock: Double,      // time-of-night fraction in [0, 1]
@@ -248,6 +275,7 @@ object SleepStagerV2 {
          *  back to this window-relative value when a night never sustains sleep. Only the REM-latency guard
          *  reads it — the deep term and the REM ramp stay fractions of the session, which is what they are. */
         val minutesSinceOnset: Double,
+        val withinEpochMotion: Boolean = true,
     )
 
     // ── Feature extraction ───────────────────────────────────────────────────────────────────────────
@@ -338,26 +366,42 @@ object SleepStagerV2 {
         // night's quiescent jerk floor (its median) can scale the motion thresholds.
         data class Raw(
             val start: Long, val hr: Double?, val hrVar: Double?, val hrFlat11: Double?,
-            val jerks: List<Double>, val gapSec: Int, val jerkMax: Double, val respReg: Double?, val clock: Double,
+            val jerks: List<Double>, val withinEpochMotion: Boolean, val jerkMax: Double, val respReg: Double?, val clock: Double,
             val minutes: Double,
         )
         val raws = ArrayList<Raw>()
         val allJerks = ArrayList<Double>()
         // The RSA transform's twiddle factors, per grid length, for this night only (see [RespDft]).
         val respDft = HashMap<Int, RespDft>()
-        val firstE = ((start + 29) / 30) * 30
-        var e = firstE
+        var e = start - Math.floorMod(start, 30L)
+        var previousGravity: Triple<Double, Double, Double>? = null
+        var previousGravityTs: Long? = null
         while (e < end) {
             val hrs = ArrayList<Double>()
             val gseq = ArrayList<Triple<Double, Double, Double>>()
-            var s = e
-            while (s < e + 30) { secHR[s]?.let { hrs.add(it) }; secG[s]?.let { gseq.add(it) }; s++ }
+            var s = maxOf(start, e)
+            var lastGravityTs = s
+            while (s < minOf(e + 30, end)) {
+                secHR[s]?.let { hrs.add(it) }
+                secG[s]?.let { gseq.add(it); lastGravityTs = s }
+                s++
+            }
             if (hrs.isEmpty() && gseq.isEmpty()) { e += 30; continue }   // no coverage → skip the epoch
 
             // Movement: consecutive per-second gravity jerks within the epoch.
             val jerks = ArrayList<Double>()
+            val withinEpochMotion = gseq.size >= 2
+            // Coarse motion can still show a posture change across consecutive epochs. A
+            // missing pair supplies no motion evidence, and never suppresses cardiac wake.
+            if (gseq.size == 1 && previousGravityTs?.let { lastGravityTs - it <= SleepStager.defaultIntervalS } == true) {
+                previousGravity?.let { gseq.add(0, it) }
+            }
+            if (gseq.isNotEmpty()) {
+                previousGravity = gseq.last()
+                previousGravityTs = lastGravityTs
+            }
             var i = 1
-            while (i < maxOf(1, gseq.size)) {
+            while (i < gseq.size) {
                 val a = gseq[i - 1]; val b = gseq[i]
                 val dx = a.first - b.first; val dy = a.second - b.second; val dz = a.third - b.third
                 jerks.add(sqrt(dx * dx + dy * dy + dz * dz))
@@ -382,7 +426,7 @@ object SleepStagerV2 {
 
             raws.add(Raw(
                 start = e, hr = hrMean, hrVar = hrVar, hrFlat11 = hrFlat11,
-                jerks = jerks, gapSec = maxOf(1, gseq.size - 1), jerkMax = jerkMax,
+                jerks = jerks, withinEpochMotion = withinEpochMotion, jerkMax = jerkMax,
                 respReg = respReg, clock = (e + 15 - start).toDouble() / span,
                 minutes = (e + 15 - start).toDouble() / 60.0))
             e += 30
@@ -404,7 +448,8 @@ object SleepStagerV2 {
             val moves = r.jerks.count { it > moveThr }
             feats.add(Epoch(
                 start = r.start, hr = r.hr, hrVar = r.hrVar, hrFlat11 = r.hrFlat11,
-                moveFrac = moves.toDouble() / r.gapSec, jerkMax = r.jerkMax, respReg = r.respReg,
+                moveFrac = if (r.jerks.isEmpty()) null else moves.toDouble() / r.jerks.size,
+                withinEpochMotion = r.withinEpochMotion, jerkMax = r.jerkMax, respReg = r.respReg,
                 clock = r.clock, jerkScale = jerkScale, minutesSinceOnset = r.minutes))
         }
         return feats
@@ -603,7 +648,7 @@ object SleepStagerV2 {
         }
         val zhr = zfun(feats.map { it.hr })
         val zhv = zfun(feats.map { it.hrVar })
-        val zmv = zfun(feats.map { it.moveFrac })  // moveFrac is non-null; widened to Double? by zfun's param
+        val zmv = zfun(feats.map { it.moveFrac })
         val zrg = zfun(feats.map { it.respReg })
 
         // HR-flatness percentile rank within the night (bisect_right / n), neutral 0.5 when missing.
@@ -642,15 +687,25 @@ object SleepStagerV2 {
         }
 
         // PASS 1 — stage without the REM-latency guard purely to locate sleep onset.
-        val provisional = viterbi(seq)
-        // Origin for the guard: the centre of the first sustained-sleep epoch, in the same window-relative
-        // minutes [features] stamped on every epoch. No sustained run → 0.0, i.e. the window start.
-        val originMin = sustainedSleepOnset(provisional)?.let { feats[it].minutesSinceOnset } ?: 0.0
+        // A transition represents 30 seconds. Restart the path and the sustained-onset count
+        // at each recording gap, while keeping the normalisation and clock prior night-wide.
+        val runs = ArrayList<IntRange>()
+        var first = 0
+        for (i in 1..feats.size) {
+            if (i == feats.size || feats[i].start != feats[i - 1].start + 30) {
+                runs.add(first until i)
+                first = i
+            }
+        }
+        fun path(run: IntRange) = viterbi(seq.subList(run.first, run.last + 1))
+        val originMin = runs.firstNotNullOfOrNull { run ->
+            sustainedSleepOnset(path(run))?.let { feats[run.first + it].minutesSinceOnset }
+        } ?: 0.0
 
         // PASS 2 — apply the guard against minutes since THAT onset and re-run the lattice.
         for (i in feats.indices) {
             seq[i]["rem"] = seq[i]["rem"]!! - remLatencyGuard(feats[i].minutesSinceOnset - originMin)
         }
-        return viterbi(seq)
+        return if (runs.size == 1) path(runs.single()) else runs.flatMap(::path)
     }
 }

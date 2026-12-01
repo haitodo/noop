@@ -34,9 +34,8 @@ object SleepStageTotals {
 
     /**
      * The sleep-derived daily fields for a night, or null if nothing decodes. `efficiency` is
-     * asleep / in-bed (TST / Σ stage minutes) in [0,1]. For the segment stages noop stores (which TILE
-     * the window), Σ stage minutes equals the clock span, so this coincides with the SleepStager's
-     * TST/(end−start). Mirrors Swift `SleepStageTotals.DailySleep`.
+     * asleep / in-bed in [0,1]. Use the clock span when session bounds are available. A payload
+     * with only stage totals supplies its own denominator.
      */
     data class DailySleep(
         val totalSleepMin: Double,
@@ -516,6 +515,7 @@ object SleepStageTotals {
         // user's real bedtime, not a fixed clock band. null = cold-start. Existing callers compile
         // unchanged. Mirrors Swift `habitualMidsleepSec`. (#547)
         habitualMidsleepSec: Long? = null,
+        endByStart: Map<Long, Long> = emptyMap(),
     ): HonoredAggregate? {
         var applied = false
         // (startTs, effective stages) for every block on the day — detected (edit-substituted) then any
@@ -553,7 +553,7 @@ object SleepStageTotals {
             // BIPHASIC GAP-BRIDGE (#561): bridge adjacent blocks split by a short wake gap into the
             // main-night GROUP and SUM that group's stages, so the edit/recompute seam reports the SAME
             // night `analyzeDay` does. Naps outside the group remain their own rows. Mirrors Swift.
-            val group = mainNightGroupIndicesByStages(blocks, onsetByStart, offsetSec, habitualMidsleepSec)
+            val group = mainNightGroupIndicesByStages(blocks, onsetByStart, offsetSec, habitualMidsleepSec, endByStart)
                 ?: return null
             // #259: trim each SELECTED block's stages to its EFFECTIVE onset before summing. A hand-edited
             // or onset-trimmed bedtime that the raw was too sparse to re-stage (WHOOP 4.0) leaves pre-onset
@@ -565,17 +565,22 @@ object SleepStageTotals {
                 val onset = onsetByStart[blocks[i].first]
                 if (onset != null) clampStagesToOnset(blocks[i].second, onset) else blocks[i].second
             }
-            // OUT-OF-BED time between the bridged fragments counts as AWAKE (#777/#705), using the SAME
-            // single definition `analyzeDay` applies so the seam can't double-count it. Each fragment's
-            // effective span is `[onset, onset + decoded in-bed]`; the gap between consecutive fragments is
-            // awake the fragments' own stages don't cover. Mirrors Swift.
+            // Use the edited clock bounds for both the bridge and efficiency, so a hole within
+            // a fragment cannot move its end earlier or inflate sleep efficiency.
             val spans = group.mapIndexed { gi, i ->
-                val onset = onsetByStart[blocks[i].first] ?: blocks[i].first
-                val inBedSec = ((minutes(clampedStages[gi])?.inBed ?: 0.0) * 60.0).toLong()
-                onset to (onset + inBedSec)
+                val key = blocks[i].first
+                val onset = onsetByStart[key] ?: key
+                val end = endByStart[key] ?: (onset + ((minutes(clampedStages[gi])?.inBed ?: 0.0) * 60).toLong())
+                onset to end
             }
             val gapAwakeS = interFragmentAwakeSeconds(spans)
             val agg = dailyAggregate(clampedStages, gapAwakeS) ?: return null
+            if (endByStart.isNotEmpty()) {
+                val inBedSec = spans.sumOf { (lo, hi) -> (hi - lo).coerceAtLeast(0) } + gapAwakeS
+                if (inBedSec > 0) return HonoredAggregate(
+                    agg.copy(efficiency = (agg.totalSleepMin * 60 / inBedSec).coerceIn(0.0, 1.0)), applied,
+                )
+            }
             return HonoredAggregate(agg, applied)
         }
         val agg = dailyAggregate(blocks.map { it.second }) ?: return null
@@ -595,10 +600,12 @@ object SleepStageTotals {
         onsetByStart: Map<Long, Long>,
         offsetSec: Long,
         habitualMidsleepSec: Long? = null,
+        endByStart: Map<Long, Long> = emptyMap(),
     ): List<Int>? {
         if (blocks.isEmpty()) return null
         fun onset(b: Pair<Long, String?>): Long = onsetByStart[b.first] ?: b.first
-        fun effEnd(b: Pair<Long, String?>): Long = onset(b) + ((minutes(b.second)?.inBed ?: 0.0) * 60.0).toLong()
+        fun effEnd(b: Pair<Long, String?>): Long =
+            endByStart[b.first] ?: (onset(b) + ((minutes(b.second)?.inBed ?: 0.0) * 60.0).toLong())
         // Order by effective onset so bridging sees neighbours.
         val order = blocks.indices.sortedBy { onset(blocks[it]) }
         val bridgeS = GAP_BRIDGE_MAX_MIN * 60L

@@ -43,6 +43,19 @@ class SleepSessionUpsertPolicyTest {
     )
 
     @Test
+    fun localRescoreCanRemoveInventedStagesFromAnOlderComputedNight() {
+        val old = session()
+        val corrected = session(stagesJSON = stages(start, start + 600), efficiency = 0.6)
+        val stored = SleepSessionUpsertPolicy.merge(old, corrected, restaged = true)!!
+        assertEquals(corrected.stagesJSON, stored.stagesJSON)
+        assertEquals(0.6, stored.efficiency!!, 0.0)
+        assertNull(SleepSessionUpsertPolicy.merge(old, corrected.copy(endTs = end - 100), restaged = true))
+        assertNull(SleepSessionUpsertPolicy.merge(old, corrected.copy(stagesJSON = null), restaged = true))
+        val edited = old.copy(userEdited = true)
+        assertEquals(edited.stagesJSON, SleepSessionUpsertPolicy.merge(edited, corrected, restaged = true)!!.stagesJSON)
+    }
+
+    @Test
     fun poorerUneditedCandidateIsDroppedWhole() {
         val existing = session()
         val partial = session(

@@ -392,9 +392,7 @@ object AnalyticsEngine {
         tzOffsetSeconds: Long = 0L,
         // Off-wrist [start, end) intervals (unix seconds) for the off-wrist sleep backstop (#500),
         // paired from WRIST_OFF/WRIST_ON events by [offWristIntervals]. The HR-gap proxy in detectSleep
-        // is the always-on guard; these explicit intervals sharpen it under the FRACTIONAL rule (#504) —
-        // a session is dropped only when its off-wrist coverage reaches maxOffWristSleepFraction. Default
-        // empty keeps pure-function callers/tests event-free; IntelligenceEngine passes the night window's intervals.
+        // also supplies evidence for uncovered periods. Excluded time has no scored stage.
         wristOff: List<Pair<Long, Long>> = emptyList(),
         // Personal sleep need (hours) for the Rest "duration vs need" component. null → 8 h default.
         // IntelligenceEngine refines it from the user's recent average asleep hours. (Charge/Effort/Rest)
@@ -510,6 +508,8 @@ object AnalyticsEngine {
                     avgHRV = s.avgHRV ?: SleepStager.sessionAvgHRV(s.start, s.end, rrSorted),
                 )
             }
+            // SleepFallback admits a cardiac night only when it lacks sufficient in-window
+            // motion. A short detected fragment inside it must not truncate that night.
             val keptDetected = refinedSessions.filter { d ->
                 enrichedProvided.none { it.start < d.end && d.start < it.end }
             }
@@ -809,7 +809,12 @@ object AnalyticsEngine {
         )
         // #345: gravity-sparse computed ONCE — reused by the sleep-motion trace below AND the Rest
         // confidence guard, so the two can never diverge and isGravitySparse runs only once per day.
-        val gravitySparse = SleepStager.isGravitySparse(gravity, hr)
+        val vendorStarts = providedSleep.filterNot { it.hrOnly }.mapTo(HashSet()) { it.start }
+        val restagedStarts = matched.filterNot { it.start in vendorStarts }.mapTo(HashSet()) { it.start }
+        val gravitySparse = SleepStager.isGravitySparse(gravity, hr) || mainGroup.any { session ->
+            session.hrOnly || (useSleepStagerV2 && session.start in restagedStarts &&
+                SleepStagerV2.hasSparseEpochMotion(session.start, session.end, gravity))
+        }
         // Sleep & Rest test mode (E11): emit the Rest sub-score breakdown for this night, reusing the
         // IDENTICAL inputs `rest` consumed above so the trace can never disagree with the score. Emitted
         // only when a trace is requested and this day scored a night. Mirrors Swift.
@@ -1085,6 +1090,7 @@ object AnalyticsEngine {
         return DayResult(
             daily = daily,
             sleepSessions = matched,
+            restagedStarts = restagedStarts,
             workouts = workouts,
             recovery = recovery,
             strain = strain,

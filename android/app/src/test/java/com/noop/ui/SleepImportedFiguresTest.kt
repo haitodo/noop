@@ -33,6 +33,18 @@ class SleepImportedFiguresTest {
     )
 
     @Test
+    fun holesInTheSessionTimelineAreNeitherSleepNorWake() {
+        val start = LocalDate.of(2026, 6, 2).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        val session = SleepSession(deviceId = "computed", startTs = start, endTs = start + 10800,
+            stagesJSON = """[{"stage":"light","start":$start,"end":${start + 3600}},
+                {"stage":"light","start":${start + 6600},"end":${start + 10800}}]""")
+        val row = day("2026-06-02", 130.0).copy(efficiency = 130.0 / 180)
+        val model = buildSleepModel(listOf(row), session, todayKey = pinnedToday)!!
+        assertEquals(130.0, model.stages.asleep, 0.0)
+        assertEquals(0.0, model.stages.awake, 0.0)
+    }
+
+    @Test
     fun importedPerformanceWinsPerDay() {
         val days = listOf(day("2026-06-01", 420.0), day("2026-06-02", 410.0))
         val imported = ImportedSleepSeries(performance = mapOf("2026-06-02" to 85.0))

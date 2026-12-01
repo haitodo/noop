@@ -5,6 +5,7 @@ import com.noop.analytics.Baselines
 import com.noop.analytics.RestScorer
 import com.noop.analytics.SleepDebt
 import com.noop.analytics.SleepStageTotals
+import com.noop.analytics.SleepStageVocabulary
 import com.noop.data.DailyMetric
 import com.noop.data.SleepSession
 import com.noop.data.WhoopRepository
@@ -80,7 +81,7 @@ internal fun parseSessionStages(stagesJSON: String?): StageMins? {
                     if (end <= start) continue
                     val durMin = (end - start) / 60.0
                     when (seg.optString("stage")) {
-                        "wake"  -> aw += durMin
+                        "wake", "awake" -> aw += durMin
                         "light" -> li += durMin
                         "deep"  -> dp += durMin
                         "rem"   -> rm += durMin
@@ -167,10 +168,14 @@ internal fun buildSleepModel(
     // stage segments). Dropped for parity (#1/#7); a sleep edit now reaches the tiles via the
     // re-score path, not a display-time in-bed swap.
     val asleep = latest.totalSleepMin ?: (deep + rem + light)
-    // Awake estimate: prefer (time-in-bed − asleep) implied by efficiency; else from
-    // disturbances; matches the macOS "awake minutes" carried in the stagesJSON.
+    // Use measured wake (including the explicit seams between grouped sessions). Inferring
+    // wake from efficiency would label every hole in the recorded timeline as an awakening.
     val effFrac = latest.efficiency?.let { if (it > 1.0) it / 100.0 else it }
     val awake = when {
+        heroSegments != null -> heroSegments.filter { SleepStageVocabulary.isWake(it.stage) }
+            .sumOf { it.end - it.start } / 60.0
+        heroStages != null -> heroStages.awake
+        sessionStageMins != null -> sessionStageMins.awake
         effFrac != null && effFrac in 0.01..0.999 -> max(0.0, asleep / effFrac - asleep)
         latest.disturbances != null -> latest.disturbances * 6.0
         else -> 0.0

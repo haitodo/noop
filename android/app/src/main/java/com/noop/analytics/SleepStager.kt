@@ -281,14 +281,9 @@ object SleepStager {
     const val offWristHRGapMin: Int = 20
 
     /**
-     * FRACTIONAL off-wrist rejection (#500), design credited to j0b-dev's #504 analysis. A candidate
-     * sleep run is dropped ONLY when its off-wrist coverage — the UNION of its long HR-gap spans and
-     * any WRIST_OFF→WRIST_ON intervals overlapping it — is at least this fraction of its duration. The
-     * earlier guard dropped the WHOLE run on ANY contiguous HR gap or ANY single WRIST_OFF blip, which
-     * nuked a real night that over-extended into a SHORT off-wrist morning tail (strap removed shortly
-     * after waking) or that contained one stray WRIST_OFF event. 0.5 keeps such a night (<50% off-wrist)
-     * while still dropping an all-day desk strap (≈100% gap) or a session genuinely spent off-wrist.
-     * Mirrors Swift.
+     * Fractional off-wrist backstop (#500, based on j0b-dev's #504 analysis). When at least this
+     * fraction of a run was uncovered, require the remaining worn time to clear the sleep-duration
+     * floor independently. Every accepted run still excludes all off-wrist time from its stages.
      */
     const val maxOffWristSleepFraction: Double = 0.5
 
@@ -705,11 +700,8 @@ object SleepStager {
      * Whole sleep SESSIONS from heart rate alone, for a strap that banks no motion (#1801).
      *
      * [hrOnlySleepRuns] supplies the spine this normally gets from gravity stillness; [SleepStagerV2]
-     * then stages each surviving run from HR and R-R with an EMPTY gravity list. That is not a
-     * degenerate call: V2's epoch features read HR and R-R directly and only its motion-quiescence terms
-     * go quiet, so it returns a real hypnogram rather than one flat stage. A stageless session would be
-     * dropped by `AnalyticsEngine.sleepSessionFromProvided` anyway, so a night that fails to stage is
-     * correctly omitted here rather than passed on hollow.
+     * stages each surviving run using HR, R-R and any available motion within the run. Only observed
+     * epochs outside wrist-off intervals count toward the minimum duration.
      *
      * The anchor is [hrOnlyBaseline] — the [hrOnlyAnchorPercentile] of the window — and NOT the
      * [hrBaseline] median the motion path derives. Reusing that median looked like parity and was a bug:
@@ -731,6 +723,9 @@ object SleepStager {
         rr: List<RrInterval>,
         resp: List<RespSample>,
         minMinutes: Int = minSleepMin,
+        gravity: List<GravitySample> = emptyList(),
+        wristOff: List<Pair<Long, Long>> = emptyList(),
+        eligible: (Period) -> Boolean = { true },
         /**
          * #1801 follow-up: this path shipped SILENT, and the first field log then showed
          * `reason=no-motion` with no way to tell whether the spine ran and found nothing or never ran.
@@ -765,10 +760,11 @@ object SleepStager {
         for (p in merged) {
             if (p.stage != "sleep") continue
             longestSleepS = maxOf(longestSleepS, p.end - p.start)
-            if ((p.end - p.start) < minMinutes * 60L) continue
-            val stages = SleepStagerV2.stageSession(p.start, p.end, emptyList(), hrS, rrS, resp)
+            if (p.end - p.start !in minMinutes * 60L..maxMainSleepSpanS || !eligible(p)) continue
+            val rawStages = SleepStagerV2.stageSession(p.start, p.end, gravity, hrS, rrS, resp)
+            val stages = excludeIntervals(rawStages, wristOff)
             staged++
-            if (stages.isEmpty()) continue
+            if (stages.isEmpty() || stages.sumOf { it.end - it.start } < minMinutes * 60L) continue
             out.add(
                 DetectedSleep(
                     start = p.start,
@@ -908,9 +904,10 @@ object SleepStager {
                 continue
             }
 
-            val hasPrev = i > 0 && merged.isNotEmpty()
-            val hasNext = i + 1 < pending.size
-            val bridgesSame = hasPrev && hasNext && pending[i - 1].stage == pending[i + 1].stage
+            val prevEnd = merged.lastOrNull()?.end
+            val hasPrev = prevEnd != null && current.start - prevEnd <= maxGapMin * 60L
+            val hasNext = i + 1 < pending.size && pending[i + 1].start - current.end <= maxGapMin * 60L
+            val bridgesSame = hasPrev && hasNext && merged.last().stage == pending[i + 1].stage
 
             if (bridgesSame) {
                 val prev = merged.removeAt(merged.size - 1)
@@ -1392,43 +1389,31 @@ object SleepStager {
         // Per-epoch band on the 30 s stagesJSON grid — byte-identical to the persisted sleepStateJSON.
         val states = sessionEpochSleepState(start, end, bandSleepState)
         if (states.isEmpty()) return stages
-        val n = states.size
-        // Epoch i spans [start + i·epochS, …); boundaries sit on 30 s edges, so expanding the segment tiling
-        // to a per-epoch stage array and re-collapsing it is an exact round-trip (no-op when nothing changes).
-        fun epochStart(i: Int): Long = start + (i.toDouble() * epochS).toLong()
-        val labels = MutableList(n) { "wake" }
-        for (i in 0 until n) {
-            val t = epochStart(i)
-            val seg = stages.firstOrNull { it.start <= t && t < it.end }
-                ?: stages.firstOrNull { it.start <= t && t <= it.end }
-            if (seg != null) labels[i] = seg.stage
-        }
-        // Interior = [firstSleep, lastSleep]; leading/trailing wake blocks are excluded from the veto.
-        val onset = labels.indexOfFirst { it != "wake" }
-        val finalWake = labels.indexOfLast { it != "wake" }
-        if (onset < 0 || finalWake < 0 || onset > finalWake) return stages   // no sleep at all -> nothing to recover
-        var changed = false
-        for (i in onset..finalWake) {
-            if (labels[i] == "wake" && states[i] == bandStateAsleep) {
-                labels[i] = bandVetoRecoverStage
-                changed = true
-            }
-        }
-        if (!changed) return stages   // the band disputed nothing -> byte-identical hypnogram
-        // Re-collapse consecutive same-stage epochs back into segments tiling [start, end].
+        val firstSleep = stages.indexOfFirst { it.stage in sleepStageNames }
+        val lastSleep = stages.indexOfLast { it.stage in sleepStageNames }
+        if (firstSleep == lastSleep) return stages
+        // Intersect band epochs with observed wake segments. A carried-forward band state
+        // must never give a label to a gap or move an unaligned observation boundary.
+        val epochSeconds = epochS.toLong()
         val out = ArrayList<StageSegment>()
-        for (i in 0 until n) {
-            val segStart = epochStart(i)
-            val segEnd = if (i == n - 1) end else epochStart(i + 1)
-            val last = out.lastOrNull()
-            if (last != null && last.stage == labels[i]) {
-                out[out.size - 1].end = segEnd
-            } else {
-                out.add(StageSegment(start = segStart, end = segEnd, stage = labels[i]))
+        var changed = false
+        for ((i, seg) in stages.withIndex()) {
+            if (i <= firstSleep || i >= lastSleep || !SleepStageVocabulary.isWake(seg.stage)) {
+                WakeMotionRefinement.appendMerging(seg.copy(), out)
+                continue
+            }
+            var from = maxOf(start, seg.start)
+            val until = minOf(end, seg.end)
+            while (from < until) {
+                val epoch = ((from - start) / epochSeconds).toInt()
+                val to = minOf(until, start + (epoch + 1L) * epochSeconds)
+                val stage = if (states[epoch] == bandStateAsleep) bandVetoRecoverStage else seg.stage
+                if (stage != seg.stage) changed = true
+                WakeMotionRefinement.appendMerging(StageSegment(from, to, stage), out)
+                from = to
             }
         }
-        if (out.isNotEmpty()) out[out.size - 1].end = end
-        return out
+        return if (changed) out else stages
     }
 
     /**
@@ -1466,38 +1451,62 @@ object SleepStager {
 
     /**
      * Fractional off-wrist coverage of a candidate run [p.start, p.end] in [0, 1] (#500).
-     * Design credited to j0b-dev's #504 analysis: instead of a binary drop on ANY HR gap or ANY single
-     * WRIST_OFF blip, we measure how much of the run is off-wrist and let the caller drop it only past
-     * [maxOffWristSleepFraction]. Coverage = (length of the UNION of) the HR-gap spans ([offWristHRGapSpans])
-     * AND the supplied WRIST_OFF→WRIST_ON [wristOff] intervals, clipped to the run, divided by duration.
-     * Unioning avoids double-counting overlapping gap+event time. A real night with a small (<50%)
-     * off-wrist tail scores low and is kept; an all-day desk strap (HR-gap ≈100%, no events needed) or a
-     * session genuinely spent off the wrist scores high and is dropped. Mirrors Swift.
+     * Coverage is the union of long HR gaps and explicit wrist-off intervals clipped to the run.
+     * Based on j0b-dev's #504 analysis.
      */
     internal fun offWristFraction(p: Period, hr: List<HrSample>, wristOff: List<Pair<Long, Long>>): Double {
-        val dur = p.end - p.start
-        if (dur <= 0) return 0.0
-        // Collect every off-wrist span, clipped to the run: HR-gap proxy spans + explicit wrist-off events.
-        val spans = ArrayList(offWristHRGapSpans(p, hr))
-        for (w in wristOff) {
-            val s = maxOf(w.first, p.start); val e = minOf(w.second, p.end)
-            if (e > s) spans.add(s to e)
+        val seconds = (p.end - p.start).takeIf { it > 0 } ?: return 0.0
+        return mergedExclusions(p, offWristHRGapSpans(p, hr) + wristOff)
+            .sumOf { it.second - it.first }.toDouble() / seconds
+    }
+
+    /** Preserve the observed epoch at the edge of an HR dropout. Wrist events have exact bounds. */
+    internal fun stagingExclusions(p: Period, hr: List<HrSample>, wristOff: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+        val gaps = offWristHRGapSpans(p, hr).map { (start, end) ->
+            val leadingGap = start == p.start && hr.none { it.ts == start }
+            val seconds = epochS.toLong()
+            val lo = if (leadingGap) start else start - Math.floorMod(start, seconds) + seconds
+            lo to end
         }
-        if (spans.isEmpty()) return 0.0
-        // Union the spans so overlapping gap+event time is counted once, then sum the covered length.
-        spans.sortBy { it.first }
-        var covered = 0L; var curStart = spans[0].first; var curEnd = spans[0].second
-        for (i in 1 until spans.size) {
-            val sp = spans[i]
-            if (sp.first <= curEnd) {
-                curEnd = maxOf(curEnd, sp.second)        // overlapping/adjacent → extend
+        return mergedExclusions(p, gaps + wristOff)
+    }
+
+    private fun mergedExclusions(p: Period, spans: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+        val merged = ArrayList<Pair<Long, Long>>()
+        for ((lo, hi) in spans.sortedBy { it.first }) {
+            val start = maxOf(lo, p.start)
+            val end = minOf(hi, p.end)
+            if (end <= start) continue
+            val last = merged.lastOrNull()
+            if (last != null && start <= last.second) {
+                merged[merged.lastIndex] = last.first to maxOf(last.second, end)
             } else {
-                covered += curEnd - curStart             // disjoint → bank the run
-                curStart = sp.first; curEnd = sp.second
+                merged.add(start to end)
             }
         }
-        covered += curEnd - curStart
-        return covered.toDouble() / dur.toDouble()
+        return merged
+    }
+
+    /** Subtract half-open intervals without assigning a stage to the uncovered time. */
+    internal fun excludeIntervals(stages: List<StageSegment>, excluded: List<Pair<Long, Long>>): List<StageSegment> {
+        if (excluded.isEmpty() || stages.isEmpty()) return stages
+        val out = ArrayList<StageSegment>()
+        val spans = excluded.sortedBy { it.first }
+        var i = 0
+        for (seg in stages) {
+            var pos = seg.start
+            while (i < spans.size && spans[i].second <= pos) i++
+            var j = i
+            while (j < spans.size && spans[j].first < seg.end) {
+                val (lo, hi) = spans[j++]
+                if (hi <= pos || hi <= lo) continue
+                if (lo > pos) out.add(StageSegment(pos, lo, seg.stage))
+                pos = maxOf(pos, hi)
+                if (pos >= seg.end) break
+            }
+            if (pos < seg.end) out.add(StageSegment(pos, seg.end, seg.stage))
+        }
+        return out
     }
 
     // ── detectSleep (public) ──────────────────────────────────────────────────
@@ -1797,18 +1806,12 @@ object SleepStager {
                     SleepStagerTrace.Verdict.DROPPED, "hrConfirm", "hrSleepBaselineMult=$hrSleepBaselineMult baseline=${baseline?.toInt() ?: -1}"))
                 continue
             }
-            // Off-wrist backstop (#500), FRACTIONAL rule (design credited to j0b-dev's #504 analysis):
-            // a wrist-OFF stretch is still gravity with no HR, so it slips past both the gravity spine
-            // and the daytime guard's "missing data" path. Measure off-wrist COVERAGE — the union of the
-            // run's long HR-coverage gaps (the must-have proxy) and any WRIST_OFF→WRIST_ON intervals
-            // overlapping it — and drop the run only when that reaches maxOffWristSleepFraction of its
-            // duration. This no longer nukes a real night that over-extends into a SHORT (<50%) off-wrist
-            // morning tail, or that holds a single stray WRIST_OFF blip, while an all-day desk strap
-            // (≈100% gap) is still dropped. Checked BEFORE the night-tail exemption: off-wrist time is
-            // off-wrist day or night and must NOT ride a continuation chain. It does NOT re-anchor the
-            // chain (the run is simply skipped).
-            val offFrac = offWristFraction(p, hrS, wristOff)
-            if (offFrac >= maxOffWristSleepFraction) {
+            // A mostly unworn run needs enough remaining time to qualify on its own.
+            // Accepted runs retain their clock bounds and exclude these spans from staging.
+            val excluded = stagingExclusions(p, hrS, wristOff)
+            val excludedSeconds = excluded.sumOf { it.second - it.first }
+            val offFrac = excludedSeconds.toDouble() / (p.end - p.start)
+            if (offFrac >= maxOffWristSleepFraction && p.end - p.start - excludedSeconds <= minSleepS) {
                 traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
                     SleepStagerTrace.Verdict.DROPPED, "offWrist", "offWristFrac=${SleepStagerTrace.round2(offFrac)} max=$maxOffWristSleepFraction"))
                 continue
@@ -1849,8 +1852,10 @@ object SleepStager {
             // ([bandSleepState]) scored "asleep". No-op when the band is absent (WHOOP 4.0) or the flag is
             // off; stager-agnostic (corrects whichever hypnogram V1/V2 produced). Efficiency below is then
             // computed on the corrected stages, so a night NOOP over-called wake on reports true efficiency.
-            val stages = applyBandStateWakeVeto(rawStages, start = p.start, end = p.end,
+            val corrected = applyBandStateWakeVeto(rawStages, start = p.start, end = p.end,
                 bandSleepState = bandSleepState)
+            val stages = excludeIntervals(corrected, excluded)
+            if (stages.isEmpty()) continue
             val eff = efficiency(start = p.start, end = p.end, stages = stages)
             val avgHrv = sessionAvgHRV(start = p.start, end = p.end, rr = rrS)
             sessions.add(
@@ -1873,7 +1878,7 @@ object SleepStager {
                 // new-nights cutoff the eventual flip uses.
                 val shadowStages = applyBandStateWakeVeto(rawStages, start = p.start, end = p.end,
                     bandSleepState = bandSleepState, enabled = true, cutoffTs = 0L)
-                val shadowEff = efficiency(start = p.start, end = p.end, stages = shadowStages)
+                val shadowEff = efficiency(p.start, p.end, excludeIntervals(shadowStages, excluded))
                 val recoveredMin = (shadowEff - eff) * (p.end - p.start).toDouble() / 60.0
                 if (recoveredMin >= 1.0) {
                     traceSink(bandVetoShadowLine(startTs = p.start, recoveredMin = recoveredMin,
@@ -1901,12 +1906,16 @@ object SleepStager {
         return sessions
     }
 
-    /** asleep / in-bed in [0, 1]; asleep = in-bed − wake. */
+    private val sleepStageNames = setOf("light", "deep", "rem")
+
+    /** Only measured sleep stages contribute to the numerator when a timeline has holes. */
     internal fun efficiency(start: Long, end: Long, stages: List<StageSegment>): Double {
         val inBed = (end - start).toDouble()
         if (inBed <= 0) return 0.0
-        val wake = stages.filter { SleepStageVocabulary.isWake(it.stage) }.sumOf { (it.end - it.start).toDouble() }
-        val asleep = maxOf(0.0, inBed - wake)
+        val asleep = stages.sumOf { seg ->
+            if (seg.stage in sleepStageNames) (minOf(end, seg.end) - maxOf(start, seg.start)).coerceAtLeast(0L)
+            else 0L
+        }
         return minOf(1.0, asleep / inBed)
     }
 
@@ -1968,7 +1977,7 @@ object SleepStager {
         hr: List<HrSample>, rr: List<RrInterval>, resp: List<RespSample>,
     ): List<StageSegment> {
         val gSeg = rowsBetween(grav, start, end) { it.ts }
-        if (gSeg.size < 2) return listOf(StageSegment(start = start, end = end, stage = "light"))
+        if (gSeg.size < 2) return emptyList()
 
         val gDeltas = gravityDeltas(gSeg)
         val gTimes = gSeg.map { it.ts }
@@ -1982,7 +1991,7 @@ object SleepStager {
             gravTimes = gTimes, gravDeltas = gDeltas,
             hr = hrSeg, rr = rrSeg, resp = respSeg,
         )
-        if (grid.nEpochs == 0) return listOf(StageSegment(start = start, end = end, stage = "light"))
+        if (grid.nEpochs == 0) return emptyList()
 
         val rescaled = rescaleCounts(grid.counts)
         val ckFlags = coleKripke(rescaled)
@@ -2008,19 +2017,19 @@ object SleepStager {
             if (i < onsetIdx || i > finalWakeIdx) mutLabels[i] = "wake"
         }
 
-        // Merge consecutive same-stage epochs into segments tiling [start, end].
+        // Only observed epochs can contribute stage time.
         val segments = ArrayList<StageSegment>()
         for ((i, stage) in mutLabels.withIndex()) {
+            if (!grid.observed[i]) continue
             val segStart = grid.edges[i].roundToLong()
-            val segEnd = grid.edges[i + 1].roundToLong()
+            val segEnd = minOf(end, grid.edges[i + 1].roundToLong())
             val last = segments.lastOrNull()
-            if (last != null && last.stage == stage) {
+            if (last != null && last.stage == stage && last.end == segStart) {
                 segments[segments.size - 1].end = segEnd
             } else {
                 segments.add(StageSegment(start = segStart, end = segEnd, stage = stage))
             }
         }
-        if (segments.isNotEmpty()) segments[segments.size - 1].end = end
         return segments
     }
 
@@ -2095,6 +2104,7 @@ object SleepStager {
         val rr: List<List<Double>>,
         /** per-epoch raw respiration samples. */
         val resp: List<List<Double>>,
+        val observed: BooleanArray,
     ) {
         val nEpochs: Int get() = counts.size
         fun epochMid(i: Int): Double = edges[i] + epochS / 2.0
@@ -2108,7 +2118,7 @@ object SleepStager {
         if (end <= start) {
             return EpochGrid(
                 start = start, end = end, edges = listOf(start), counts = emptyList(),
-                moveFrac = emptyList(), hr = emptyList(), rr = emptyList(), resp = emptyList(),
+                moveFrac = emptyList(), hr = emptyList(), rr = emptyList(), resp = emptyList(), observed = BooleanArray(0),
             )
         }
         val nEpochs = maxOf(1, ceil((end - start) / epochS).toInt())
@@ -2120,6 +2130,7 @@ object SleepStager {
         val gravN = IntArray(nEpochs)
         val hrSum = DoubleArray(nEpochs)
         val hrCnt = IntArray(nEpochs)
+        val observed = BooleanArray(nEpochs)
         val rrBuckets = Array(nEpochs) { ArrayList<Double>() }
         val respBuckets = Array(nEpochs) { ArrayList<Double>() }
 
@@ -2134,12 +2145,14 @@ object SleepStager {
 
         for (k in gravTimes.indices) {
             val i = idx(gravTimes[k].toDouble()) ?: continue
+            if (gravTimes[k].toDouble() < end) observed[i] = true
             counts[i] += gravDeltas[k]
             gravN[i] += 1
             if (gravDeltas[k] >= moveDeltaThresholdG) moveN[i] += 1
         }
         for (r in hr) {
             val i = idx(r.ts.toDouble()) ?: continue
+            if (r.ts.toDouble() < end) observed[i] = true
             hrSum[i] += r.bpm.toDouble()
             hrCnt[i] += 1
         }
@@ -2160,6 +2173,7 @@ object SleepStager {
             start = start, end = end, edges = edges.toList(), counts = counts.toList(),
             moveFrac = moveFrac, hr = hrMean,
             rr = rrBuckets.map { it.toList() }, resp = respBuckets.map { it.toList() },
+            observed = observed,
         )
     }
 
@@ -3498,7 +3512,7 @@ object SleepStager {
         val tib = maxOf(0.0, (session.end - session.start).toDouble())
 
         fun dur(s: StageSegment): Double = (s.end - s.start).toDouble()
-        val sleepSegs = segs.filter { it.stage == "light" || it.stage == "deep" || it.stage == "rem" }
+        val sleepSegs = segs.filter { it.stage in sleepStageNames }
         val tst = sleepSegs.sumOf { dur(it) }
         val deepS = segs.filter { it.stage == "deep" }.sumOf { dur(it) }
         val remS = segs.filter { it.stage == "rem" }.sumOf { dur(it) }

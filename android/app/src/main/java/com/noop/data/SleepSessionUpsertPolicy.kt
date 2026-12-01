@@ -16,11 +16,12 @@ import com.noop.analytics.HypnogramCoverage
  */
 internal object SleepSessionUpsertPolicy {
     /** The accepted replacement row, or null when [candidate] is poorer than [existing]. */
-    fun merge(existing: SleepSession, candidate: SleepSession): SleepSession? {
-        if (!candidate.userEdited && !existing.userEdited &&
-            richness(candidate) < richness(existing)
-        ) {
-            return null
+    fun merge(existing: SleepSession, candidate: SleepSession, restaged: Boolean = false): SleepSession? {
+        // A local rescore can deliberately remove time that an older stager filled across a gap.
+        if (!candidate.userEdited && !existing.userEdited) {
+            val candidateRichness = richness(candidate)
+            val rescoredTimeline = restaged && candidateRichness > 0 && candidate.endTs >= existing.endTs
+            if (!rescoredTimeline && candidateRichness < richness(existing)) return null
         }
 
         return candidate.copy(

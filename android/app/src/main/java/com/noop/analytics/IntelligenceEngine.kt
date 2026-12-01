@@ -1111,65 +1111,14 @@ object IntelligenceEngine {
                 bandSleepState = bandSleepStateSamples(repo, computedId, from, to)
             }
 
-            // #804 Fix A: when this day's owner sends NO usable gravity vector — so the motion detector can't
-            // stage the night and it scored blank — AND it persisted its OWN hypnogram under its device
-            // namespace (an Oura ring's SleepNet night, #773), hand that hypnogram to analyzeDay so the night
-            // scores. Gated on absent gravity (`grav.size < 2` — a ring streams zero; a WHOOP always streams a
-            // gravity vector) plus a non-canonical-WHOOP-import owner, so WHOOP straps and the "my-whoop"
-            // import namespace are untouched; analyzeDay still lets a DETECTED session win where they overlap.
-            // #804 Fix A + #1801. Two different questions share the "this day has no motion" gate.
-            //
-            // #804 hands over a device's OWN persisted hypnogram (an Oura ring's SleepNet night), and is
-            // deliberately not applied to the import namespace. #1801 stages from heart rate when there is
-            // no hypnogram at all — and that one must NOT inherit #804's owner exclusion, which is the bug
-            // this replaces: `resolveDayOwner` returns [importedDeviceId] whenever the owner source is
-            // absent or the candidates collapse to it, so on a live 5/MG install the whole branch was
-            // skipped before any heart rate was looked at. The field log said so outright once the gate
-            // line existed: `attempted=false reason=imported-owner grav=0`, on a day holding 165,980 HR
-            // rows. A condition written to exclude WHOOP straps was guarding a fallback FOR one.
-            //
-            // The stored lookup now runs for every no-motion day, so "nothing else knows about this
-            // night" is checked rather than assumed. A day that HAS stored sessions is left alone whoever
-            // owns it: inferring a night from heart rate when the device recorded a real one would be
-            // strictly worse evidence replacing better.
-            val providedSleep: List<DetectedSleep> = if (grav.size < 2) {
-                val stored = repo.sleepSessionsForDevice(owner, from, to, 4000)
+            val providedSleep = SleepFallback.forWindow(
+                day, hr, rr, resp, grav, wristOff, useStored = owner != importedDeviceId, trace = ::dayDiag,
+            ) {
+                // The stream fingerprint excludes stored hypnograms. A newly imported night must
+                // be able to replace a cardiac fallback even if no raw stream changes.
+                dayCacheKey = null
+                repo.sleepSessionsForDevice(owner, from, to, 4000)
                     .mapNotNull { AnalyticsEngine.sleepSessionFromProvided(it) }
-                when {
-                    owner != importedDeviceId && stored.isNotEmpty() -> {
-                        dayDiag(SleepStagerTrace.hrOnlyGateLine(
-                            day = day, attempted = false, reason = "stored-hypnogram",
-                            gravRows = grav.size, storedNights = stored.size,
-                        ))
-                        stored
-                    }
-                    stored.isNotEmpty() -> {
-                        // The import namespace keeps #804's exclusion — its rows are not handed to
-                        // analyzeDay as "provided" — but they still mean this night is already known,
-                        // so the heart-rate fallback stays out of it.
-                        dayDiag(SleepStagerTrace.hrOnlyGateLine(
-                            day = day, attempted = false, reason = "stored-sessions-exist",
-                            gravRows = grav.size, storedNights = stored.size,
-                        ))
-                        emptyList()
-                    }
-                    else -> {
-                        // Reachable for ANY owner now, which widens this past the 5/MG it was built for:
-                        // a WHOOP 4.0 day that banked nothing at all (`grav.size < 2`, no stored night)
-                        // also lands here, where the owner check previously blocked it. A normal 4.0 day
-                        // is untouched — it streams gravity, so it never reaches this gate — and a day
-                        // with no motion has too little of anything to clear `minSleepMin`, but "too
-                        // little" is not "none", so the night it could produce is marked
-                        // [DetectedSleep.hrOnly] like every other.
-                        dayDiag(SleepStagerTrace.hrOnlyGateLine(
-                            day = day, attempted = true, reason = "no-motion-no-hypnogram",
-                            gravRows = grav.size, storedNights = 0,
-                        ))
-                        SleepStager.hrOnlySessions(day, hr, rr, resp, traceSink = ::dayDiag)
-                    }
-                }
-            } else {
-                emptyList()
             }
 
             val tScore0 = System.nanoTime()
@@ -2647,29 +2596,21 @@ object IntelligenceEngine {
         computedId: String,
         metricRows: MutableList<MetricSeriesRow>,
     ): DailyMetric {
-        val editsByStart = edits.associate { it.startTs to it.stagesJSON }
-        val onsetByStart = edits.associate { it.startTs to it.effectiveStartTs }
-        val edited = sleepEditedDaily(
-            result.daily, result.sleepSessions, editsByStart, onsetByStart,
-            tzOffsetSeconds, habitualMidsleepSec,
-        )
+        val edited = sleepEditedDaily(result.daily, result.sleepSessions, edits, tzOffsetSeconds, habitualMidsleepSec)
         return DayCycleIntelligenceIntegration.apply(edited, cycle, computedId, metricRows)
     }
 
     private fun sleepEditedDaily(
         daily: DailyMetric,
         detected: List<DetectedSleep>,
-        editsByStart: Map<Long, String?>,
-        // Each EDITED block's EFFECTIVE onset (startTsAdjusted ?: startTs) keyed by its stable detected
-        // startTs , audit finding C / #8. A detected-but-unedited block isn't in here and falls back to its
-        // own detected start (DetectedSleep carries no adjustment). (#547)
-        editOnsetByStart: Map<Long, Long>,
+        edits: List<SleepSession>,
         tzOffsetSeconds: Long,
         // The learned habitual midsleep (local time-of-day seconds) so the edited recompute picks the SAME
         // main night the Sleep tab shows; null = cold-start. (#547)
         habitualMidsleepSec: Long?,
     ): DailyMetric {
-        if (editsByStart.isEmpty()) return daily
+        if (edits.isEmpty()) return daily
+        val editsByStart = edits.associate { it.startTs to it.stagesJSON }
         // Match the Swift seam: detected blocks keyed by their stable startTs + their re-encoded stages.
         val detectedTuples = detected.map { it.start to AnalyticsEngine.encodeStages(it.stages) }
         // A hand-logged nap is a userEdited row with NO detected twin , pass those twinless rows through
@@ -2682,13 +2623,11 @@ object IntelligenceEngine {
         // picks the SAME MAIN NIGHT the Sleep tab shows. The onset must be the user-CORRECTED bedtime
         // (`startTsAdjusted ?: startTs`) when a block was edited, NOT the immutable detected start , a
         // bedtime edit crossing the overnight boundary would otherwise let the seam and the Sleep tab pick
-        // different blocks. `editOnsetByStart` holds the corrected onset for edited/manual blocks; an
-        // unedited detected block falls back to its own detected start. Without these the seam falls back
-        // to the legacy SUM and an overnight+nap day would re-include the nap in the headline total.
-        val editStarts = detectedTuples.map { it.first } + manual.map { it.first }
-        val onsetByStart = editStarts.associateWith { start -> editOnsetByStart[start] ?: start }
+        // different blocks. An unedited detected block uses its detected bounds.
+        val onsetByStart = detected.associate { it.start to it.start } + edits.associate { it.startTs to it.effectiveStartTs }
+        val endByStart = detected.associate { it.start to it.end } + edits.associate { it.startTs to it.endTs }
         val r = SleepStageTotals.dailyAggregateHonoringEdits(
-            detectedTuples, editsByStart, manual, onsetByStart, tzOffsetSeconds, habitualMidsleepSec,
+            detectedTuples, editsByStart, manual, onsetByStart, tzOffsetSeconds, habitualMidsleepSec, endByStart,
         ) ?: return daily
         if (!r.editApplied) return daily
         val agg = r.sleep

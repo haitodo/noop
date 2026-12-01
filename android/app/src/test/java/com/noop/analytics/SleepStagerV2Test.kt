@@ -146,7 +146,7 @@ class SleepStagerV2Test {
     }
 
     @Test
-    fun degenerateInputFallsBackToSingleLightBlock() {
+    fun oneObservationCannotStageTheFollowingHour() {
         val start = refMidnight
         val end = start + 3_600L
         val segs = SleepStagerV2.stageSession(
@@ -156,7 +156,7 @@ class SleepStagerV2Test {
         assertEquals(1, segs.size)
         assertEquals("light", segs.first().stage)
         assertEquals(start, segs.first().start)
-        assertEquals(end, segs.first().end)
+        assertEquals(start + 30, segs.first().end)
     }
 
     // ── the SleepStageHealer V1/V2 switch ──────────────────────────────────────────────────────────────

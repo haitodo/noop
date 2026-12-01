@@ -843,7 +843,7 @@ class WhoopRepository(
      * Existing hand-edited bounds/stages and the arrays owned by targeted writers are retained by
      * [SleepSessionUpsertPolicy]; derived vitals still refresh. Mirrors WhoopStore's cache upsert.
      */
-    suspend fun upsertSleepSessions(sessions: List<SleepSession>) {
+    suspend fun upsertSleepSessions(sessions: List<SleepSession>, restagedStarts: Set<Long> = emptySet()) {
         if (sessions.isEmpty()) return
         transactor.run {
             for (candidate in sessions) {
@@ -851,7 +851,7 @@ class WhoopRepository(
                 if (existing == null) {
                     dao.insertSleepSession(candidate)
                 } else {
-                    SleepSessionUpsertPolicy.merge(existing, candidate)?.let {
+                    SleepSessionUpsertPolicy.merge(existing, candidate, candidate.startTs in restagedStarts)?.let {
                         dao.updateSleepSession(it)
                     }
                 }

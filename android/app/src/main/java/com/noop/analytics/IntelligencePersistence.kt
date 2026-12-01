@@ -213,7 +213,7 @@ internal object IntelligencePersistence {
     ) {
         // Only kept (not edited/dismissed) sessions receive their per-epoch motion and band-state arrays.
         // Missing streams remain absent rather than being materialised as synthetic zero arrays.
-        if (kept.isNotEmpty()) repo.upsertSleepSessions(kept)
+        if (kept.isNotEmpty()) repo.upsertSleepSessions(kept, scoredNights.flatMap { it.restagedStarts }.toSet())
         val keptStarts = kept.map { it.startTs }.toHashSet()
         val motionByStart = HashMap<Long, List<Double>>()
         val sleepStateByStart = HashMap<Long, List<Int>>()
