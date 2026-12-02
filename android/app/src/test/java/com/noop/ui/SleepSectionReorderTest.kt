@@ -20,7 +20,6 @@ import org.junit.Test
  */
 class SleepSectionReorderTest {
 
-    // MARKS, STAGES, NIGHT_DETAIL, SLEEP_DEBT, STAGES_VS_TYPICAL, ASLEEP_DURATION
     private val order = SleepSection.defaultOrder
 
     @Test fun movingDownPlacesTheCardAtTheTargetsSlot() {
@@ -32,7 +31,7 @@ class SleepSectionReorderTest {
 
     @Test fun movingUpPlacesTheCardAtTheTargetsSlot() {
         assertEquals(
-            listOf(SLEEP_MARKS, ASLEEP_DURATION, STAGES, BODY_CLOCK, NIGHT_DETAIL, SLEEP_DEBT, STAGES_VS_TYPICAL, HOURS_VS_NEEDED, CONSISTENCY),
+            listOf(ASLEEP_DURATION, STAGES, SLEEP_MARKS, BODY_CLOCK, NIGHT_DETAIL, SLEEP_DEBT, STAGES_VS_TYPICAL, HOURS_VS_NEEDED, CONSISTENCY),
             order.movedSleepSection(ASLEEP_DURATION, STAGES),
         )
     }

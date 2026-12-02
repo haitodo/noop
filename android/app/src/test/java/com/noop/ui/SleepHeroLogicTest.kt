@@ -46,6 +46,16 @@ class SleepHeroLogicTest {
     }
 
     @Test
+    fun durationOnlyImportResolvesToItsLocalWakeDay() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+        val wake = java.time.Instant.parse("2026-08-12T22:00:00Z").epochSecond
+        val session = SleepSession(deviceId = "d", startTs = wake - 8 * 3600, endTs = wake)
+        val daily = DailyMetric(deviceId = "d", day = "2026-08-13", totalSleepMin = 415.0)
+        val night = selectNight(listOf(listOf(session)), listOf(daily), 0)
+        assertEquals(daily.day, night?.dayKey)
+    }
+
+    @Test
     fun countsCalendarNights_notCarouselIndex_whenANightIsMissing() {
         val utc = TimeZone.getTimeZone("UTC")
         // Newest night 2026-08-13, then a night 3 calendar days earlier — the two nights between had no

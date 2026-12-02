@@ -4560,4 +4560,5 @@
     <string name="ja_ext_g10_report_workout_body">%1$s。ストラップの同期後に集計されました。</string>
     <string name="ja_ext_g10_report_workout_title">ワークアウトを記録: %1$s</string>
     <string name="nap_review_pulse_only">体動の記録がない間に心拍が落ち着きました。この時間に仮眠を取りましたか？</string>
+    <string name="sleep_duration_including_naps">睡眠時間（昼寝を含む）</string>
 </resources>

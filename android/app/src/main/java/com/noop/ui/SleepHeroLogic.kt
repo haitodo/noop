@@ -120,17 +120,13 @@ internal fun calendarNightsAgo(
  * The sleep-performance score (0–100) for a SPECIFIC navigated night: the imported WHOOP figure for
  * that night's wake-day when the export carried one, else the resolved Rest composite for that day.
  * Mirrors the per-day transform in [buildSleepModel]'s `performance` series (and iOS
- * SleepView.performanceScore), keyed by [HeroNight.dayKey], so a navigated past night reads ITS OWN
- * score rather than the full-history latest. Null when there is no navigated night or that day has
- * no score.
+ * SleepView.performanceScore). The overview supplies the wake-day and its daily row so the score
+ * follows the displayed duration, including days represented by daily metrics alone.
  */
 internal fun heroPerformanceScore(
-    night: HeroNight?, days: List<DailyMetric>, imported: ImportedSleepSeries,
+    wakeDay: String?, daily: DailyMetric?, imported: ImportedSleepSeries,
 ): Double? {
-    val wakeDay = night?.dayKey ?: return null
-    imported.performance[wakeDay]?.let { return it }
-    val daily = days.lastOrNull { it.day == wakeDay } ?: return null
-    return RestScorer.restFromDaily(daily)
+    return imported.performance[wakeDay] ?: daily?.let { RestScorer.restFromDaily(it) }
 }
 
 /**

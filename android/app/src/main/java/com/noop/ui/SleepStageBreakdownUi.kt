@@ -629,7 +629,7 @@ private val garminSleepREM: Color get() = brand(BrandSleepRamp.GARMIN_REM_LIGHT,
 private val garminSleepLight: Color get() = brand(BrandSleepRamp.GARMIN_LIGHT_LIGHT, BrandSleepRamp.GARMIN_LIGHT_DARK)
 private val garminSleepDeep: Color get() = brand(BrandSleepRamp.GARMIN_DEEP_LIGHT, BrandSleepRamp.GARMIN_DEEP_DARK)
 
-private fun stageColorForRamp(name: String, palette: SleepStagePalette): Color = when (palette) {
+internal fun stageColorForRamp(name: String, palette: SleepStagePalette): Color = when (palette) {
     SleepStagePalette.NOOP -> stageColorFor(name)
     SleepStagePalette.OURA -> when (canonicalStage(name)) {
         "deep" -> ouraSleepDeep; "rem" -> ouraSleepREM; "light" -> ouraSleepLight

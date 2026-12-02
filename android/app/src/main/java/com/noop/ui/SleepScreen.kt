@@ -28,7 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -54,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import com.noop.data.DailyMetric
 import com.noop.data.HrBucket
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,15 +65,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.analytics.AnalyticsEngine
@@ -535,12 +533,20 @@ fun SleepScreen(
     // at-a-glance TILES, the debt ledger, the personal need and the trend stay full-history /
     // latest-anchored, matching iOS SleepView. `selectedDay` re-points only the hero. Model is null
     // when the selected day has no stage minutes. (#5)
-    val model = remember(days, night, imported, napSleepMinByDay, sleeps, is24h) {
-        buildSleepModel(days, night?.session, imported, selectedDay = night?.dayKey,
+    val wakeDay = night?.dayKey ?: navDays.getOrNull(nightOffset)?.firstOrNull()?.let { localDayString(it.endTs) }
+        ?: days.lastOrNull()?.day
+    val daily = days.lastOrNull { it.day == wakeDay }
+    val model = remember(days, night, wakeDay, imported, napSleepMinByDay, sleeps, is24h) {
+        buildSleepModel(days, night?.session, imported, selectedDay = wakeDay,
             heroStages = night?.groupStages, heroSegments = night?.groupSegments,
             napSleepMinByDay = napSleepMinByDay, sessions = sleeps, is24h = is24h)
     }
     val display = remember(model, night) { heroDisplay(model, night) }
+    val dayTimeline = remember(night) {
+        night?.let { sleepDayChartTimeline(sleepDayBlocks(it.session, it.heroGroup), it.napBlocks) }
+    }
+    val overviewStages = dayTimeline?.stages ?: display?.stages
+    val asleepMinutes = overviewStages?.asleep ?: daily?.totalSleepMin?.takeIf { it.isFinite() && it > 0 }
 
     val resultSnapshot = if (night != null && display != null) SleepResultSnapshot(
         scope = "${vm.activeStrapId}:${(night.heroGroup.ifEmpty { listOf(night.session) }).map { it.deviceId }.distinct().sorted().joinToString(",")}:${night.dayKey}",
@@ -605,6 +611,18 @@ fun SleepScreen(
     LazyScreenScaffold(
         title = uiString(R.string.l10n_sleep_screen_sleep_3cac34e6),
         subtitle = stringResource(R.string.ja_ext_g01_sleep_screen_subtitle),
+        trailing = {
+            Row {
+                IconButton(onClick = onOpenAlarms) {
+                    Icon(Icons.Filled.Alarm, contentDescription = stringResource(R.string.nav_alarms),
+                        tint = Palette.textSecondary)
+                }
+                IconButton(onClick = { showSleepArrange = true }) {
+                    Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.sleep_customize_title),
+                        tint = Palette.textSecondary)
+                }
+            }
+        },
         listState = sleepListState,   // #sleep-layout: the hold-to-drag frame loop drives this list state
         // LIQUID SKY BACKDROP (the pilot pattern — LiquidScreenSky.kt): the static time-of-day liquid sky
         // settles into the theme canvas behind the header + hero, bled full-width up behind the status bar
@@ -699,47 +717,22 @@ fun SleepScreen(
         // #940: the empty state is ONLY for a truly empty history. A newest day that merely fails
         // to merge (the phantom-edit shape) keeps the hero (night != null) and the full-history
         // tiles (tilesModel != null), so intact older nights are never hidden behind "no nights".
-        if (tilesModel == null && night == null) {
+        if (tilesModel == null && night == null && asleepMinutes == null) {
             item {
                 SleepEmptyState()
             }
-            item { SleepAlarmsEntry(onOpenAlarms) }
         } else {
-            // REST HERO — a scenic indigo backdrop with the night's sleep-performance score as a
-            // layered BevelGauge (Rest gradient), else a big rounded hours-slept headline. Mirrors the
-            // macOS SleepView.restHero. Presentation-only — reads the existing model figures. (Bevel)
-            // The score is a full-history latest (series.last), so it reads from `tilesModel` when
-            // the selected day's model failed to build (#940): real data over a zeroed gauge.
             item {
-                RestHero(
-                    // The DISPLAYED night's score (keyed by its wake-day), so the hero tracks the
-                    // ◀/▶-navigated night instead of freezing on the full-history latest. When no night
-                    // resolves but history exists (#940), keep the old "real data over a zeroed gauge"
-                    // fallback to the latest score.
-                    score = if (night != null) heroPerformanceScore(night, days, imported)
-                            else tilesModel?.performance?.latest,
-                    asleepMin = model?.stages?.asleep,
-                    source = stringResource(restHeroSourceRes(imported, night?.dayKey ?: days.lastOrNull()?.day, activeIsOura)),
-                    overline = nightLabel,
+                val hasTimedStages = dayTimeline != null || (display?.hypnogramSegments?.size ?: 0) >= 2
+                SleepOverviewCard(
+                    nightLabel = if (navDays.isEmpty() && daily != null) clockLabel(daily, null, is24h) else nightLabel,
+                    asleepMinutes = asleepMinutes,
+                    stages = overviewStages,
+                    includesNaps = dayTimeline != null && !night?.napBlocks.isNullOrEmpty(),
+                    palette = if (hasTimedStages) UnitPrefs.sleepChartStyle(context).stagePalette else SleepStagePalette.NOOP,
+                    score = heroPerformanceScore(wakeDay, daily, imported),
+                    source = stringResource(restHeroSourceRes(imported, wakeDay, activeIsOura)),
                 )
-            }
-            item { SleepAlarmsEntry(onOpenAlarms) }
-            // #sleep-layout: a compact "Arrange" affordance (the same Tune entry Today uses) opens the
-            // reorder / show-hide sheet. Pinned just above the arrangeable cards.
-            item {
-                Row(Modifier.fillMaxWidth().padding(top = Metrics.selectorTopUp)) {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = { showSleepArrange = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Palette.textTertiary),
-                    ) {
-                        Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.sleep_customize_title), modifier = Modifier.size(Metrics.iconSmall))
-                        Spacer(Modifier.width(Metrics.space4))
-                        // Concise verb on the affordance (the full "Customize Sleep" title is the icon's a11y
-                        // label + the sheet header); reuses Today's generic "Customize" action string.
-                        Text(stringResource(R.string.today_customize_action), style = NoopType.footnote)
-                    }
-                }
             }
             // Analytical cards render in the user's saved order (SleepLayoutPrefs), minus the hidden set.
             // Reordered via the Arrange sheet OR by long-press hold-to-drag on the card (#sleep-layout,
@@ -756,37 +749,31 @@ fun SleepScreen(
                     // a mark is persisted to the `sleep_mark` series + the shareable strap log; it never
                     // changes the detected sleep. Mirrors macOS SleepView.sleepMarkCard.
                     SleepReorderableSection(k, sleepListState, sleepSectionDrag, persistSleepOrder) {
-                    Column {
-                    Spacer(Modifier.height(Metrics.selectorTopUp))
-                    SleepMarkCard(
-                onMark = { type ->
-                    val mark = SleepMark.now(type)
-                    // The shareable strap log is the human-readable surface in a debug export.
-                    vm.ble.externalLog(mark.logLine())
-                    scope.launch {
-                        runCatching {
-                            vm.repo.upsertMetricSeries(listOf(mark.metricPoint("my-whoop")))
+                        SleepMarkCard(compact = true) { type ->
+                            val mark = SleepMark.now(type)
+                            // The shareable strap log is the human-readable surface in a debug export.
+                            vm.ble.externalLog(mark.logLine())
+                            scope.launch {
+                                runCatching {
+                                    vm.repo.upsertMetricSeries(listOf(mark.metricPoint("my-whoop")))
+                                }
+                            }
+                            val clockText = java.text.DateFormat.getTimeInstance(
+                                java.text.DateFormat.SHORT,
+                                Locale.getDefault(),
+                            ).format(Date(mark.tsMs))
+                            val confirmMsg = context.getString(
+                                if (type == SleepMarkType.BEDTIME) R.string.ja_ext_g01_sleep_mark_logged_bedtime
+                                else R.string.ja_ext_g01_sleep_mark_logged_wake,
+                                clockText,
+                            )
+                            Toast.makeText(context, confirmMsg, Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    val clockText = java.text.DateFormat.getTimeInstance(
-                        java.text.DateFormat.SHORT,
-                        Locale.getDefault(),
-                    ).format(Date(mark.tsMs))
-                    val confirmMsg = context.getString(
-                        if (type == SleepMarkType.BEDTIME) R.string.ja_ext_g01_sleep_mark_logged_bedtime
-                        else R.string.ja_ext_g01_sleep_mark_logged_wake,
-                        clockText,
-                    )
-                    Toast.makeText(context, confirmMsg, Toast.LENGTH_SHORT).show()
-                },
-            )
-                    }
                     }
                 }
                 SleepSection.STAGES -> item(key = k) {
                     SleepReorderableSection(k, sleepListState, sleepSectionDrag, persistSleepOrder) {
                     Column {
-                    Spacer(Modifier.height(Metrics.selectorTopUp))
                     // #1537: the night's heart rate for the Classic view's line chart. Loaded here
                     // because Hero takes data rather than a repo, and keyed on the night so paging the
                     // carousel refetches. 60-second buckets, matching the iOS Sleep tab's hrBuckets call.
@@ -804,6 +791,7 @@ fun SleepScreen(
                     }
                     Hero(
                 display = display,
+                dayTimeline = dayTimeline,
                 activeIsOura = activeIsOura,
                 nightHr = nightHr,
                 // #2199: never the SleepModel's label here — that model resolves to the NEWEST night, not
@@ -1014,19 +1002,6 @@ fun SleepScreen(
     }
 }
 
-/** The existing alarm settings, reachable from Sleep with or without recorded nights. */
-@Composable
-private fun SleepAlarmsEntry(onOpenAlarms: () -> Unit) {
-    NoopCard(modifier = Modifier.clickable(onClick = onOpenAlarms), tint = Palette.restColor) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-            Icon(Icons.Filled.Alarm, contentDescription = null, tint = Palette.restColor)
-            Text(stringResource(R.string.nav_alarms), style = NoopType.headline, color = Palette.textPrimary,
-                 modifier = Modifier.weight(1f))
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = Palette.textTertiary)
-        }
-    }
-}
-
 // MARK: - 0b. SLEEP MARKS — tap to log "going to sleep" / "I'm awake" (#461, Phase 1)
 //
 // A compact additive card with two buttons. Tapping reports the chosen mark up to [onMark], which the
@@ -1038,13 +1013,26 @@ private fun SleepAlarmsEntry(onOpenAlarms: () -> Unit) {
 // Lives in the Sleep tab but also hostable in Today (#today-hosted-cards), so it is `internal` (not
 // private). Self-contained apart from the [onMark] persistence callback the host supplies.
 @Composable
-internal fun SleepMarkCard(onMark: (SleepMarkType) -> Unit) {
+internal fun SleepMarkCard(compact: Boolean = false, onMark: (SleepMarkType) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        SectionHeader(
-            title = uiString(R.string.l10n_sleep_screen_sleep_marks_8e9b86f0),
-            overline = stringResource(R.string.ja_ext_g01_sleep_tap_to_log),
-            trailing = stringResource(R.string.ja_ext_g01_sleep_phase_1),
-        )
+        val title = stringResource(R.string.l10n_sleep_screen_sleep_marks_8e9b86f0)
+        if (compact) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text(title, modifier = Modifier.weight(1f), style = NoopType.subhead, color = Palette.textSecondary)
+                Icon(
+                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null, tint = Palette.textSecondary,
+                )
+            }
+            if (!expanded) return@Column
+        } else {
+            SectionHeader(
+                title = title,
+                overline = stringResource(R.string.ja_ext_g01_sleep_tap_to_log),
+                trailing = stringResource(R.string.ja_ext_g01_sleep_phase_1),
+            )
+        }
         NoopCard(tint = Palette.restColor) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -1239,120 +1227,13 @@ private fun DeletedSleepWindowsCard(
     }
 }
 
-// MARK: - Liquid hero tokens (the liquid Sleep restyle)
-//
-// The hero card the sleep-performance vessel floats on, ported from the liquid Today (TodayScreen.kt). The
-// fill is a translucent near-black (mock rgba(13,14,20,.80)) so the card floats OVER the day-of-sky and the
-// vessel + white count-up number stay crisp — the CARD does the contrast work, not a muted sky. Radius 26 +
-// a white@0.11 hairline give the frosted-glass edge. Same constants as the liquid Today heroCard.
-private val LIQUID_HERO_RADIUS: Dp = 26.dp
-
-// MARK: - 0. REST HERO — liquid sky + sleep-performance vessel (liquid restyle)
-//
-// The Rest world's opening, restyled to the liquid pilot: a frosted translucent-black hero card floating on
-// the screen-level liquid sky (the scaffold's topBackground), carrying — when the night has a 0–100
-// sleep-performance score — a [LiquidVessel] filled to score/100 in the Rest colour with the number counting
-// up over it (the Today HeroScoreVessel idiom). No score → the big count-up hours-slept headline. A
-// [SourceBadge] states whether the score is WHOOP's imported figure or NOOP's on-device estimate. The
-// figures, fraction math and Rest tint are UNCHANGED from the BevelGauge this replaced — presentation-only.
-
-@Composable
-private fun RestHero(score: Double?, asleepMin: Double?, source: String, overline: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        SectionHeader(
-            stringResource(R.string.ja_ext_g01_sleep_performance),
-            overline = overline,
-            trailing = stringResource(R.string.trends_rest),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                // The liquid hero CARD: a translucent near-black that floats over the day-of-sky so the
-                // vessel + white count-up number stay crisp. Rounded 26 corner + a faint white hairline give
-                // the frosted-glass edge of the liquid Today heroCard (fill rgba(13,14,20,.80), stroke
-                // white@0.11). Replaces the per-hero night atmosphere (the sky now lives at screen level).
-                .clip(RoundedCornerShape(LIQUID_HERO_RADIUS))
-                .background(Palette.heroFill.copy(alpha = Palette.heroFill.alpha * CardAppearance.opacity))
-                .border(1.dp, Palette.heroBorder.copy(alpha = Palette.heroBorder.alpha * CardAppearance.opacity), RoundedCornerShape(LIQUID_HERO_RADIUS)),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(Metrics.space24),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(Metrics.space14),
-            ) {
-                if (score != null) {
-                    // The sleep-performance score as a liquid VESSEL, filled to score/100 in the Rest colour
-                    // (the SAME recovery-colour scale the BevelGauge tipColor used), with the number counting
-                    // up over it. The vessel runs live (slosh + tilt) since a real value is loaded. Mirrors
-                    // the Today HeroScoreVessel.
-                    SleepHeroVessel(
-                        fraction = (score / 100.0).coerceIn(0.0, 1.0),
-                        value = score,
-                        tint = Palette.restColor,
-                        diameter = 184.dp,
-                    )
-                    Text(stringResource(sleepScoreWordRes(score)), style = NoopType.subhead, color = Palette.textSecondary)
-                } else {
-                    // No 0–100 score for the night — lead with hours slept as a big rounded headline
-                    // whose minutes tick up on appear (the same count-up the scored hero rolls). Mirrors the
-                    // macOS SleepView.restHero CountUpText fallback.
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Metrics.space4),
-                        modifier = Modifier.padding(vertical = Metrics.space16),
-                    ) {
-                        CountUpText(
-                            value = asleepMin ?: 0.0,
-                            format = { durationText(it) },
-                            style = NoopType.number(46f),
-                            color = Palette.restBright,
-                        )
-                        Text(uiString(R.string.l10n_sleep_screen_asleep_last_night_b969b068), style = NoopType.subhead, color = Palette.textSecondary)
-                    }
-                }
-                SourceBadge(text = source, tint = Palette.restColor)
-            }
-        }
-    }
-}
-
-/**
- * The sleep-performance score as a liquid VESSEL with the value counting up over it — the liquid Sleep hero
- * element, the Today `HeroScoreVessel` idiom. A [LiquidVessel] fills to [fraction] (0..1) in [tint], sized to
- * [diameter]; over it a [CountUpText] rolls the number up to [value] (white, tabular, a soft shadow so it
- * reads on the vessel). The number is hit-transparent (clearAndSetSemantics + no clickable) so a tap falls
- * THROUGH to the vessel — LiquidVessel owns its own tap→splash+haptic. `animated = true`: a real score is
- * always loaded when this is drawn (the no-score branch shows the hours headline instead).
- */
-@Composable
-private fun SleepHeroVessel(fraction: Double, value: Double, tint: Color, diameter: Dp) {
-    Box(modifier = Modifier.size(diameter), contentAlignment = Alignment.Center) {
-        LiquidVessel(
-            value = fraction.coerceIn(0.0, 1.0),
-            tint = tint,
-            animated = true,
-            modifier = Modifier.size(diameter),
-        )
-        // Count-up number over the vessel — white, tabular, a soft shadow for legibility, hit-transparent so
-        // the tap reaches the vessel (splash). Size ≈ diameter × 0.27 (the Today 96→26 ratio), capped.
-        val numberSp = (diameter.value * 0.27f).coerceIn(20f, 52f)
-        CountUpText(
-            value = value,
-            format = { it.roundToInt().toString() },
-            style = NoopType.number(numberSp, weight = FontWeight.Bold)
-                .copy(shadow = Shadow(color = Color.Black.copy(alpha = 0.5f), offset = Offset(0f, 1f), blurRadius = 6f)),
-            color = Color.White,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-    }
-}
-
 // MARK: - 1. HERO — stage breakdown for the navigated night
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Hero(
     display: HeroDisplay?,
+    dayTimeline: SleepDayTimeline?,
     // Whether the active strap is an Oura ring — names an Oura night's provenance and captions its split as
     // the ring's RAW on-device stages. Read/UI only. Mirrors macOS Repository.activeDeviceIsOura.
     activeIsOura: Boolean = false,
@@ -1398,9 +1279,6 @@ private fun Hero(
     windowOnsetTs: Long? = null,
     windowWakeTs: Long? = null,
 ) {
-    val dayTimeline = remember(session, heroGroup, napBlocks) {
-        sleepDayChartTimeline(sleepDayBlocks(session, heroGroup), napBlocks)
-    }
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         NightNavHeader(nightOffset, nightLabel, lastIndex, clock, onNavigate, session,
             heroGroup = heroGroup, onUpdateTimes = onUpdateTimes, onDeleteSession = onDeleteSession,

@@ -10,8 +10,7 @@ import com.noop.R
 // The Sleep tab's analytical cards — Sleep marks, the Stages hypnogram, Naps, Night detail, the Sleep-debt
 // ledger, Stages-vs-typical, and the Asleep-duration trend — render in one fixed order below the pinned
 // Sleep-performance hero + date navigator. This lets the user REORDER or HIDE those cards, mirroring the
-// Today tab's Arrange sheet (see TodayLayoutPrefs), with the default being the original order so nothing
-// changes for anyone who never customizes Sleep. Display-only — no metric is computed or stored
+// Today tab's Arrange sheet (see TodayLayoutPrefs), with Stages first in the default layout. Display-only — no metric is computed or stored
 // differently; this only decides which already-built cards render and in what sequence.
 //
 // Stored as a single comma-joined string of section keys in SharedPreferences ("sleep.sectionOrder"), the
@@ -45,12 +44,9 @@ enum class SleepSection(val raw: String, val title: String) {
     companion object {
         fun fromRaw(raw: String?): SleepSection? = entries.firstOrNull { it.raw == raw }
 
-        /** The original, hard-coded card order — the default when the layout isn't customised. Matches the
-         *  pre-customisation render order in SleepScreen below the pinned Sleep-performance hero. (Naps
-         *  rides with Stages for now — drawn inside the stages hero; making it an independently arrangeable
-         *  card is a follow-up that requires hoisting the hero's edit/delete callbacks.) */
+        /** Put the date, sleep window and stage chart immediately below the nightly summary. */
         val defaultOrder: List<SleepSection> = listOf(
-            SLEEP_MARKS, STAGES, BODY_CLOCK, NIGHT_DETAIL, SLEEP_DEBT, STAGES_VS_TYPICAL, ASLEEP_DURATION,
+            STAGES, SLEEP_MARKS, BODY_CLOCK, NIGHT_DETAIL, SLEEP_DEBT, STAGES_VS_TYPICAL, ASLEEP_DURATION,
             HOURS_VS_NEEDED, CONSISTENCY,
         )
     }

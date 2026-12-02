@@ -4643,4 +4643,5 @@
     <string name="ja_ext_g10_report_workout_body">%1$s. Summarised after your strap synced.</string>
     <string name="ja_ext_g10_report_workout_title">Workout logged: %1$s</string>
     <string name="nap_review_pulse_only">Heart rate settled while motion data was unavailable. Did you nap?</string>
+    <string name="sleep_duration_including_naps">Sleep duration (including naps)</string>
 </resources>
