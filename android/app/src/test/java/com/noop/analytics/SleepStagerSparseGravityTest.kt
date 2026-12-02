@@ -22,6 +22,31 @@ class SleepStagerSparseGravityTest {
 
     private val dev = "test"
 
+    @Test fun quietBurstDoesNotVoteOnMovementTwoHoursLater() {
+        val quiet = stillGravity(0, 1000)
+        val chair = (0 until 60).map { i -> GravitySample(dev, 7200L + i, (i / 5 % 2).toDouble(), 0.0, 1.0) }
+        val gravity = quiet + chair
+        val deltas = SleepStager.gravityDeltas(gravity)
+        fun flags(bpm: Int) = SleepStager.classifyStill(gravity, deltas, hrStream(7200, 60, bpm), 75.0)
+        assertTrue(flags(85).take(quiet.size).all { it })
+        assertTrue(flags(85).takeLast(chair.size).none { it })
+        assertTrue(flags(55).takeLast(chair.size).all { it })
+    }
+
+    @Test fun daytimeActivityNeedsRepeatedMovementAcrossObservedMinutes() {
+        val period = SleepStager.Period("sleep", 0, 2 * 3600)
+        fun active(minutes: Int, movingMinutes: Int): Boolean {
+            val samples = (0 until minutes).flatMap { m ->
+                (0..8).map { s -> GravitySample(dev, m * 60L + s,
+                    if (m < movingMinutes) (s % 2).toDouble() else 0.0, 0.0, 1.0) }
+            }
+            return SleepStager.daytimeMotionShowsActivity(period, samples, SleepStager.gravityDeltas(samples))
+        }
+        assertFalse(active(5, 5))
+        assertFalse(active(40, 4))
+        assertTrue(active(40, 30))
+    }
+
     /** 2025-06-10 00:00:00 UTC — an arbitrary fixed midnight (ref % 86400 == 0). */
     private val refMidnight = 1_749_513_600L
 

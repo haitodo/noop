@@ -90,4 +90,15 @@ class SleepStageVocabularyTest {
         assertEquals("an awake segment is wake after sleep onset", 60.0, m.wasoS, 1e-9)
         assertEquals("and counts as one disturbance", 1, m.disturbances)
     }
+
+    @Test fun contiguousWakeEpochsFormOneAwakeningAndGapsRemainUnknown() {
+        val stages = listOf(
+            StageSegment(0, 150, "light"), StageSegment(150, 180, "wake"),
+            StageSegment(180, 200, "awake"), StageSegment(190, 210, "wake"),
+            StageSegment(270, 300, "wake"), StageSegment(300, 600, "rem"),
+        )
+        val metrics = SleepStager.hypnogramMetrics(DetectedSleep(0, 600, 0.75, stages, null, null))
+        assertEquals(90.0, metrics.wasoS, 0.0)
+        assertEquals(2, metrics.disturbances)
+    }
 }

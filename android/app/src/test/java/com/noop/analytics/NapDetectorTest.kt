@@ -354,19 +354,27 @@ class NapDetectorTest {
         assertEquals(a.candidate?.end, b.candidate?.end)
     }
 
-    @Test fun eval_noHrRowsLeavesMeanHrNull() {
+    @Test fun knownRestingRateNeedsPulseCoverageInsideTheNap() {
         val g = stillWindow(0, 30 * 60)
-        val d = NapDetector.evaluate(g, emptyList(), restingHr = 55, config = on)
-        // restingHr known but no HR rows → settle gate can't apply (meanHr null) → NAP on motion.
-        assertEquals(NapVerdict.NAP, d.verdict)
-        assertNull(d.candidate!!.meanHr)
+        for (hr in listOf(emptyList(), listOf(HrRow(3600, 50)), listOf(HrRow(900, 50)))) {
+            val d = NapDetector.evaluate(g, hr, restingHr = 55, config = on)
+            assertEquals(NapVerdict.INCONCLUSIVE, d.verdict)
+            assertNull(d.candidate)
+        }
     }
 
-    @Test fun eval_hrOnlyOutsideWindowLeavesMeanNull() {
-        val g = stillWindow(0, 30 * 60)
-        val hr = listOf(HrRow(ts = 60 * 60, bpm = 90)) // after the window
-        val d = NapDetector.evaluate(g, hr, restingHr = 55, config = on)
+    @Test fun aLongerSeatedPeriodDoesNotHideAShorterNap() {
+        val g = stillWindow(0, 50 * 60) + stillWindow(70 * 60, 100 * 60)
+        val hr = hrWindow(0, 50 * 60, 85) + hrWindow(70 * 60, 100 * 60, 56)
+        val d = NapDetector.evaluate(g, hr, 55, on)
         assertEquals(NapVerdict.NAP, d.verdict)
-        assertNull(d.candidate!!.meanHr)
+        assertEquals(70 * 60L, d.candidate!!.start)
+        assertEquals(100 * 60L, d.candidate!!.end)
+    }
+
+    @Test fun isolatedMotionBurstsCannotEstablishHalfAnHourOfStillness() {
+        val g = (0..4).flatMap { i -> (0..8).map { j -> grav(i * 450L + j, 0.0) } }
+        assertEquals(NapVerdict.INCONCLUSIVE,
+            NapDetector.evaluate(g, hrWindow(0, 31 * 60, 55), 55, on).verdict)
     }
 }

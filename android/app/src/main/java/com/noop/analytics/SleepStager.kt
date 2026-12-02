@@ -813,10 +813,19 @@ object SleepStager {
     }
 
     /** Per-record sleep flags from a rolling fraction of "still" samples. */
-    internal fun classifyStill(grav: List<GravitySample>, deltas: List<Double>): List<Boolean> {
+    internal fun classifyStill(
+        grav: List<GravitySample>, deltas: List<Double>,
+        sparseHr: List<HrSample> = emptyList(), baseline: Double? = null,
+    ): List<Boolean> {
         val n = grav.size
         if (n < 2) return List(n) { false }
-        val half = windowSize(grav.map { it.ts }) / 2
+        val window = windowSize(grav.map { it.ts })
+        // A fast nominal cadence in a sparse stream means bursts. A fixed number of
+        // samples on either side can then reach hours past the intended 15-minute window.
+        if (sparseHr.isNotEmpty() && window > stillWindowMin && baseline != null) {
+            return classifyBurstStill(grav, deltas, sparseHr, baseline)
+        }
+        val half = window / 2
         // stillPrefix[i] = number of still samples among deltas[0 until i]. Turns each per-sample
         // window count from O(window) into O(1), so the whole scan is O(n) not O(n×window). The old
         // nested loop ran ~n×window times per night and — ×21 nights, on the MAIN THREAD — froze the
@@ -833,6 +842,50 @@ object SleepStager {
             flags.add(stillCount.toDouble() / (hi - lo).toDouble() >= stillFraction)
         }
         return flags
+    }
+
+    /** Use motion and pulse from the same elapsed-time window on burst-sampled straps. */
+    private fun classifyBurstStill(
+        grav: List<GravitySample>, deltas: List<Double>, hr: List<HrSample>, baseline: Double,
+    ): List<Boolean> {
+        val radius = stillWindowMin * 60L / 2
+        val settledBpm = baseline * daytimeRestingHRMult
+        var left = 1
+        var right = 1
+        var pairs = 0
+        var still = 0
+        var hrLeft = 0
+        var hrRight = 0
+        var settled = 0
+        fun updatePair(i: Int, change: Int) {
+            // The difference between wrist orientations on opposite sides of a dropout
+            // describes neither motion nor stillness during the missing interval.
+            if (grav[i].ts - grav[i - 1].ts !in 1L..defaultIntervalS.toLong()) return
+            pairs += change
+            if (deltas[i] < gravityStillThresholdG) still += change
+        }
+        return grav.map { sample ->
+            val from = sample.ts - radius
+            val to = sample.ts + radius
+            while (right < grav.size && grav[right].ts <= to) {
+                updatePair(right++, 1)
+            }
+            while (left < right && grav[left - 1].ts < from) {
+                updatePair(left++, -1)
+            }
+            while (hrRight < hr.size && hr[hrRight].ts <= to) {
+                if (hr[hrRight++].bpm <= settledBpm) settled++
+            }
+            while (hrLeft < hrRight && hr[hrLeft].ts < from) {
+                if (hr[hrLeft++].bpm <= settledBpm) settled--
+            }
+            // When the pulse has not settled, observed wake-like movement contradicts
+            // sleep. A quiet wrist can still qualify even with an elevated sleeping HR.
+            val pulseCount = hrRight - hrLeft
+            val elevated = pulseCount >= rhrMinBinSamples && settled * 2 < pulseCount
+            val required = if (elevated) 1.0 - stageWakeMoveFrac else stillFraction
+            pairs >= minWindowSamples && still >= required * pairs
+        }
     }
 
     /** A contiguous sleep/active run. `stage` ∈ {"sleep", "active"}. */
@@ -1296,6 +1349,36 @@ object SleepStager {
         return restingHR.toDouble() <= baseline * daytimeRestingHRMult
     }
 
+    /** A merged daytime run can contain short active stretches that disappeared during merging. */
+    internal fun daytimeMotionShowsActivity(p: Period, grav: List<GravitySample>, deltas: List<Double>): Boolean {
+        var minute = Long.MIN_VALUE
+        var pairs = 0
+        var moving = 0
+        var observedMinutes = 0
+        var activeMinutes = 0
+        fun finishMinute() {
+            if (pairs >= minWindowSamples) {
+                observedMinutes++
+                if (moving >= pairs * stageWakeMoveFrac) activeMinutes++
+            }
+            pairs = 0
+            moving = 0
+        }
+        for (i in 1 until grav.size) {
+            val ts = grav[i].ts
+            if (ts >= p.end) break
+            if (grav[i - 1].ts < p.start || ts - grav[i - 1].ts != 1L) continue
+            if (ts / 60 != minute) {
+                finishMinute()
+                minute = ts / 60
+            }
+            pairs++
+            if (deltas[i] >= gravityStillThresholdG) moving++
+        }
+        finishMinute()
+        return observedMinutes >= quiescentMinStableMinutes && activeMinutes * 2 > observedMinutes
+    }
+
     /**
      * H7 morning-stillness nap suppression (#531). Returns true = KEEP, false = REJECT, for a daytime block
      * [p] that begins shortly after a real overnight wake. [morningWakeEnd] is the end of the just-detected
@@ -1678,9 +1761,9 @@ object SleepStager {
         val sparse = isGravitySparse(grav, hrS)
 
         val deltas = gravityDeltas(grav)
-        val flags = classifyStill(grav, deltas)
-        var runs = buildRuns(grav, flags, sparse = sparse, hr = hrS, baseline = baseline)
-        runs = mergePeriods(runs)
+        val flags = classifyStill(grav, deltas, if (sparse) hrS else emptyList(), baseline)
+        val rawRuns = buildRuns(grav, flags, sparse = sparse, hr = hrS, baseline = baseline)
+        var runs = mergePeriods(rawRuns)
         val minSleepS = (minSleepMin * 60).toLong()
         // #1937: a night whose sleep runs are ALL shorter than minSleepMin yields NO session at all,
         // however much sleep they add up to. A real capture: five runs, 298 minutes of detected sleep,
@@ -1749,6 +1832,12 @@ object SleepStager {
             }
         }
         runs = recheckSleepBridges(beforeBridge, bridged.first, hrS)
+        val recoveredBounds = if (sparse && baseline != null && runs.any { it.stage == "sleep" && it.end - it.start > minSleepS }) {
+            // Retain the ordinary motion threshold when looking for corroboration on the
+            // shoulders of an already-detected night. Empty HR here selects motion-only flags.
+            val quiet = buildRuns(grav, classifyBurstStill(grav, deltas, emptyList(), baseline))
+            SparseNightRecovery.extend(runs, rawRuns, quiet, grav, hrS, wristOff, baseline, tzOffsetSeconds)
+        } else emptyMap()
         if (traceSink != null && runs !== bridged.first) {
             val recovered = runs.count { it.hrBounded }
             if (recovered > 0) traceSink("sleep-detect bridge recheck kept=$recovered")
@@ -1778,7 +1867,8 @@ object SleepStager {
         var minSleepDrops = 0
         var firstSleepStart = Long.MAX_VALUE
         var lastSleepEnd = 0L
-        for (p in runs) {
+        for (seed in runs) {
+            val p = recoveredBounds[seed] ?: seed
             if (p.stage != "sleep") continue
             runIndex += 1
             sleepRunsSeen += 1
@@ -1801,7 +1891,7 @@ object SleepStager {
                     SleepStagerTrace.Verdict.DROPPED, "maxMainSleepSpanS", "spanMin=$spanMin maxMainSleepSpanMin=${maxMainSleepSpanS / 60}"))
                 continue
             }
-            if (!confirmSleepWithHR(p, hrS, baseline, grav = grav, sleepHRBaseline = sleepHRBaseline)) {
+            if (!confirmSleepWithHR(seed, hrS, baseline, grav = grav, sleepHRBaseline = sleepHRBaseline)) {
                 traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
                     SleepStagerTrace.Verdict.DROPPED, "hrConfirm", "hrSleepBaselineMult=$hrSleepBaselineMult baseline=${baseline?.toInt() ?: -1}"))
                 continue
@@ -1831,9 +1921,17 @@ object SleepStager {
             // Evaluate the morning-stillness guard ONLY when the run is daytime-centered, preserving the
             // original short-circuit (overnight runs never call it). The boolean used to drop below is
             // identical to the original combined condition.
-            val passesMorning = if (isDaytime)
-                passesMorningStillnessGuard(p, resting, baseline, morningWakeEnd, bandSleepState)
-            else true
+            val passesMorning = if (isDaytime && !isNightTail) {
+                // A low five-minute pulse during hours of intermittent motion can be a
+                // seated break. Check whether HR stayed low across this daytime candidate.
+                val checkSparseMotion = sparse && !bandStateConfirmsAsleep(p, bandSleepState)
+                val guardHr = if (checkSparseMotion && resting != null) {
+                    val rates = hrS.filter { it.ts in p.start until p.end }.map { it.bpm.toDouble() }
+                    if (rates.isEmpty()) null else HrvAnalyzer.median(rates).roundToInt()
+                } else resting
+                passesMorningStillnessGuard(p, guardHr, baseline, morningWakeEnd, bandSleepState) &&
+                    !(checkSparseMotion && daytimeMotionShowsActivity(p, grav, deltas))
+            } else true
             if (isDaytime && !passesMorning && !isNightTail) {
                 val gateName = if (morningWakeEnd != null) "morningStillness" else "daytimeGuard"
                 traceSink?.invoke(SleepStagerTrace.runLine(runIndex, p.start, p.end,
@@ -1854,7 +1952,9 @@ object SleepStager {
             // computed on the corrected stages, so a night NOOP over-called wake on reports true efficiency.
             val corrected = applyBandStateWakeVeto(rawStages, start = p.start, end = p.end,
                 bandSleepState = bandSleepState)
-            val stages = excludeIntervals(corrected, excluded)
+            val unsupported = if (sparse && baseline != null) SparseNightRecovery.unsupportedInGaps(p, grav, hrS, baseline) else emptyList()
+            val stageExclusions = excluded + unsupported
+            val stages = excludeIntervals(corrected, stageExclusions)
             if (stages.isEmpty()) continue
             val eff = efficiency(start = p.start, end = p.end, stages = stages)
             val avgHrv = sessionAvgHRV(start = p.start, end = p.end, rr = rrS)
@@ -1878,7 +1978,7 @@ object SleepStager {
                 // new-nights cutoff the eventual flip uses.
                 val shadowStages = applyBandStateWakeVeto(rawStages, start = p.start, end = p.end,
                     bandSleepState = bandSleepState, enabled = true, cutoffTs = 0L)
-                val shadowEff = efficiency(p.start, p.end, excludeIntervals(shadowStages, excluded))
+                val shadowEff = efficiency(p.start, p.end, excludeIntervals(shadowStages, stageExclusions))
                 val recoveredMin = (shadowEff - eff) * (p.end - p.start).toDouble() / 60.0
                 if (recoveredMin >= 1.0) {
                     traceSink(bandVetoShadowLine(startTs = p.start, recoveredMin = recoveredMin,
@@ -3538,13 +3638,15 @@ object SleepStager {
 
         var waso = 0.0
         var disturbances = 0
+        var wakeEnd = Double.NEGATIVE_INFINITY
         for (s in segs) {
             if (!SleepStageVocabulary.isWake(s.stage)) continue
             val w0 = maxOf(s.start.toDouble(), onset)
             val w1 = minOf(s.end.toDouble(), sptEnd)
             if (w1 > w0) {
-                waso += (w1 - w0)
-                disturbances += 1
+                if (w0 > wakeEnd) disturbances += 1
+                waso += maxOf(0.0, w1 - maxOf(w0, wakeEnd))
+                wakeEnd = maxOf(wakeEnd, w1)
             }
         }
 

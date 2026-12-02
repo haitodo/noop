@@ -783,7 +783,7 @@ object IntelligenceEngine {
         // null under HABITUAL_MIN_DAYS of history → cold-start: every analyzeDay/sleepEditedDaily call
         // below stays on the overnight-band bonus. The same value threads into both seams so analytics and
         // the Sleep tab resolve to the identical block. Mirrors Swift. (#547)
-        val (habitualMidsleepSec, nightlyHours) = computeHabitualSleep(
+        val (habitualMidsleepSec, nightlyHours, motionRescore) = computeHabitualSleep(
             repo, importedDeviceId, computedId,
             nowLocalMidnight - maxDays * SECONDS_PER_DAY - StreamReadCap.LOOKBACK_SECONDS, nowSeconds,
             finishedBefore = nowLocalMidnight, offsetSec = tzOffsetSeconds,
@@ -1411,6 +1411,7 @@ object IntelligenceEngine {
             val (primaryRhr, primaryRhrCoverage) = AnalyticsEngine.primarySessionRestingHRWithCoverage(res.sleepSessions, hr)
             primaryRhr?.let { primarySessionRHRByDay[res.daily.day] = it }
             primaryRhrCoverage?.let { primarySessionRHRCoverageByDay[res.daily.day] = it }
+            motionRescore.consider(res, hr, grav, wristOff)
             scoredNights.add(res)
             resolvedScoreOwnerByDay[res.daily.day] = owner
             // #1005: cache this freshly-scored night under its per-day key (only when it was cache-eligible
@@ -1953,7 +1954,7 @@ object IntelligenceEngine {
         val sleepKept = IntelligencePersistence.preferRecoveredCrossDaySleep(
             DismissedSleepGuard.keeping(sleepRows, skipWindows) { it.startTs to it.endTs }, scoredNights, tzOffsetSeconds,
         )
-        IntelligencePersistence.persistDetectedSleepDetails(repo, computedId, sleepKept, scoredNights)
+        IntelligencePersistence.persistDetectedSleepDetails(repo, computedId, sleepKept, scoredNights, motionRescore.superseded)
         val keptStarts = sleepKept.map { it.startTs }.toHashSet()
         // ── Overlap-aware banked-sleep heal (#899) ────────────────────────────────────────────────────
         // An unstable strap clock re-banks the SAME night under a shifted timebase, so successive passes
@@ -2524,7 +2525,7 @@ object IntelligenceEngine {
         windowEnd: Long,
         finishedBefore: Long,
         offsetSec: Long,
-    ): Pair<Long?, List<Double>> {
+    ): SleepHistory {
         val imported = repo.sleepSessionsForDevice(importedId, windowStart, windowEnd, 4000)
         val computed = repo.sleepSessionsForDevice(computedId, windowStart, windowEnd, 4000)
         // #899: collapse overlapping timebase-shifted duplicates BEFORE the learner sees the history.
@@ -2561,8 +2562,12 @@ object IntelligenceEngine {
         val midsleep = SleepStageTotals.habitualMidsleepSec(blocks, offsetSec)
         // Chronological (day-key string sort == date order) so a recent-window suffix is well-defined.
         val nightlyHours = longestByDay.keys.sorted().mapNotNull { longestByDay[it]?.second }
-        return midsleep to nightlyHours
+        return SleepHistory(midsleep, nightlyHours, IntelligencePersistence.MotionRescore(computed, finishedBefore, offsetSec))
     }
+
+    private data class SleepHistory(
+        val midsleep: Long?, val nightlyHours: List<Double>, val motionRescore: IntelligencePersistence.MotionRescore,
+    )
 
     /**
      * Override a day's detected sleep aggregates with the user's hand-corrected window when one of the

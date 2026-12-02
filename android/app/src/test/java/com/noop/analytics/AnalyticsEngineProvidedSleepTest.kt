@@ -19,6 +19,22 @@ import java.time.ZoneOffset
  */
 class AnalyticsEngineProvidedSleepTest {
     private val profile = UserProfile(weightKg = 75.0, heightCm = 178.0, age = 30.0, sex = "male")
+
+    @Test fun cardiacFragmentsDoNotTruncateMotionSleepOrDisplaceDeviceSleep() {
+        fun block(a: Long, b: Long, cardiac: Boolean = false) =
+            DetectedSleep(a, b, 1.0, listOf(StageSegment(a, b, "light")), null, null, cardiac)
+        val night = block(0, 600)
+        val nap = block(900, 1000)
+        val fragment = block(180, 300, true)
+        val longCardiac = block(-120, 620, true)
+        val partial = block(500, 720, true)
+        val vendor = block(400, 540)
+        fun kept(vararg provided: DetectedSleep) = SleepFallback.reconcile(listOf(night, nap), provided.toList()).toSet()
+        assertEquals(setOf(night, nap), kept(fragment, block(360, 480, true)))
+        assertEquals(setOf(longCardiac, nap), kept(longCardiac))
+        assertEquals(setOf(fragment, partial, nap), kept(fragment, partial))
+        assertEquals(setOf(fragment, vendor, nap), kept(fragment, vendor))
+    }
     private val dayStart = LocalDate.parse("2026-07-27").atStartOfDay(ZoneOffset.UTC).toEpochSecond()
     private val day = "2026-07-27"
 

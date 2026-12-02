@@ -4425,7 +4425,7 @@
     <string name="ja_ext_g09_auto_illness_help">Needs at least 14 days of history. When two or more signals drift together you get a banner on Today and a notification, at most once a day.</string>
     <string name="ja_ext_g09_auto_inactivity_blurb">A gentle wrist buzz when you\'ve been sitting too long, a nudge to get up and move. Inferred from the strap\'s motion on each history sync, so it lags real time by a sync or two.</string>
     <string name="ja_ext_g09_auto_inactivity_enable_help">Buzzes after you\'ve been sitting past your threshold.</string>
-    <string name="ja_ext_g09_auto_nap_blurb">Spots a likely daytime nap from the strap\'s motion and heart rate on each history sync, then asks you to confirm it. Inferred and approximate: NOOP never adds a nap to your sleep without your OK.</string>
+    <string name="ja_ext_g09_auto_nap_blurb">Review possible daytime naps after a history sync. If motion is missing, NOOP can suggest a rest period based on heart rate alone. Confirm a nap to add it to your sleep.</string>
     <string name="ja_ext_g09_auto_nap_detail_hr">Quiet and settled, mean HR ~%1$d bpm.</string>
     <string name="ja_ext_g09_auto_nap_detail_plain">Quiet and settled.</string>
     <string name="ja_ext_g09_auto_nap_help">When a sync shows a quiet, settled stretch in the day, NOOP offers it here for you to keep or skip.</string>
@@ -4642,4 +4642,5 @@
     <string name="ja_ext_g10_report_effort_part">Effort %1$s/%2$s</string>
     <string name="ja_ext_g10_report_workout_body">%1$s. Summarised after your strap synced.</string>
     <string name="ja_ext_g10_report_workout_title">Workout logged: %1$s</string>
+    <string name="nap_review_pulse_only">Heart rate settled while motion data was unavailable. Did you nap?</string>
 </resources>

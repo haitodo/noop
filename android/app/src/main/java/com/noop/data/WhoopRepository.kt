@@ -843,8 +843,10 @@ class WhoopRepository(
      * Existing hand-edited bounds/stages and the arrays owned by targeted writers are retained by
      * [SleepSessionUpsertPolicy]; derived vitals still refresh. Mirrors WhoopStore's cache upsert.
      */
-    suspend fun upsertSleepSessions(sessions: List<SleepSession>, restagedStarts: Set<Long> = emptySet()) {
-        if (sessions.isEmpty()) return
+    suspend fun upsertSleepSessions(
+        sessions: List<SleepSession>, restagedStarts: Set<Long> = emptySet(), superseded: List<SleepSession> = emptyList(),
+    ) {
+        if (sessions.isEmpty() && superseded.isEmpty()) return
         transactor.run {
             for (candidate in sessions) {
                 val existing = dao.sleepSession(candidate.deviceId, candidate.startTs)
@@ -854,6 +856,14 @@ class WhoopRepository(
                     SleepSessionUpsertPolicy.merge(existing, candidate, candidate.startTs in restagedStarts)?.let {
                         dao.updateSleepSession(it)
                     }
+                }
+            }
+            // Only retire the exact snapshot re-evaluated by this pass. A concurrent edit,
+            // a refreshed row or a new session attributed across midnight keeps its record.
+            for (old in superseded) {
+                if (!old.userEdited && sessions.none { it.deviceId == old.deviceId && it.startTs == old.startTs } &&
+                    dao.sleepSession(old.deviceId, old.startTs) == old) {
+                    dao.deleteSleepSession(old.deviceId, old.startTs)
                 }
             }
         }

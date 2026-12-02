@@ -7,6 +7,22 @@ import com.noop.data.RrInterval
 
 /** Choose supplemental sessions using the motion available inside each cardiac candidate. */
 internal object SleepFallback {
+    /** Reconcile motion-derived sessions with device hypnograms and cardiac fallback fragments. */
+    fun reconcile(detected: List<DetectedSleep>, provided: List<DetectedSleep>): List<DetectedSleep> {
+        fun overlaps(a: DetectedSleep, b: DetectedSleep) = a.start < b.end && b.start < a.end
+        fun contains(a: DetectedSleep, b: DetectedSleep) = a.start <= b.start && b.end <= a.end
+
+        // A fallback fragment can confirm part of a longer motion-derived night. Replace
+        // it only if the entire night can survive, including any other overlapping inputs.
+        val motionNights = detected.filter { night ->
+            !night.hrOnly && provided.none { other ->
+                overlaps(night, other) && (!other.hrOnly || !contains(night, other))
+            }
+        }
+        val keptProvided = provided.filterNot { it.hrOnly && motionNights.any { night -> contains(night, it) } }
+        return detected.filter { night -> keptProvided.none { overlaps(night, it) } } + keptProvided
+    }
+
     suspend fun forWindow(
         day: String,
         hr: List<HrSample>,

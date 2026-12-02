@@ -68,15 +68,17 @@ import com.noop.protocol.extractStreams
 import com.noop.protocol.WhoopGattServiceFamily
 import com.noop.protocol.whoopGattScanDecision
 import com.noop.protocol.toHexLower
+import com.noop.analytics.AnalyticsEngine
 import com.noop.analytics.Baselines
 import com.noop.analytics.BatterySocLine
 import com.noop.analytics.ConnectionReadout
 import com.noop.analytics.IntelligenceEngine
 import com.noop.analytics.NapDetector
 import com.noop.analytics.NapPrefs
-import com.noop.analytics.NapVerdict
+import com.noop.analytics.CardiacNapReview
 import com.noop.analytics.RegistryDayOwnerSource
 import com.noop.analytics.SedentaryDetector
+import com.noop.analytics.SleepStager
 import com.noop.analytics.StressOnsetDetector
 import com.noop.analytics.WorkoutDetector
 import com.noop.data.NapStore
@@ -4829,36 +4831,45 @@ class WhoopBleClient(
                 // Look back over the freshly-offloaded daytime window (the same lookback the inactivity /
                 // stress hooks read), so a brief afternoon nap that just landed gets judged.
                 val from = nowSec - INACTIVITY_LOOKBACK_S
-                val grav = runCatching { repository.gravitySamplesForDevice(deviceId, from, nowSec) }.getOrDefault(emptyList())
-                if (grav.isEmpty()) return@launch
-                val hr = runCatching { repository.hrSamplesForDevice(deviceId, from, nowSec) }.getOrDefault(emptyList())
+                val owner = deviceId
+                val grav = repository.gravitySamplesForDevice(owner, from, nowSec)
+                val hr = repository.hrSamplesForDevice(owner, from, nowSec)
                 // Honest resting band: the newest daily metric's resting HR, or null (the engine then
                 // leans on motion alone at lower confidence — it never fabricates a band).
-                val restingHr = runCatching {
-                    repository.days(deviceId).mapNotNull { it.restingHr }.lastOrNull()
-                }.getOrNull()
+                val sleepSources = listOf(owner, repository.computedDeviceId(owner))
+                val restingHr = sleepSources.mapNotNull { id ->
+                    repository.days(id).lastOrNull { it.restingHr != null }
+                }.maxByOrNull { it.day }?.restingHr
 
                 // High-water mark: never surface a nap whose window ended before nap detection first ran
                 // (a deep first-offload backlog would otherwise dredge up days of old naps). Seeded to
                 // "now" on the first read.
                 val highWater = NapPrefs.highWaterOrSeed(context, nowSec)
 
-                val decision = NapDetector.evaluate(
-                    gravity = grav,
-                    hr = hr.map { HrRow(it.ts, it.bpm) },
-                    restingHr = restingHr,
-                    config = NapPrefs.config(context),
-                )
-                if (decision.verdict == NapVerdict.NAP && decision.candidate != null &&
-                    decision.candidate.end > highWater
-                ) {
-                    val queued = NapStore.enqueue(context, decision.candidate, nowSec)
+                val pulses = hr.map { HrRow(it.ts, it.bpm) }
+                val config = NapPrefs.config(context)
+                val motionNap = NapDetector.evaluate(grav, pulses, restingHr, config).candidate
+                val offset = java.util.TimeZone.getDefault().getOffset(nowSec * 1000L) / 1000L
+                val cardiac = CardiacNapReview.candidates(pulses, grav, config, highWater, offset)
+                val proposals = listOfNotNull(motionNap) + if (cardiac.isEmpty()) emptyList() else {
+                    val off = AnalyticsEngine.offWristIntervals(repository.events(owner, from, nowSec), nowSec, hr)
+                    val knownSleep = sleepSources.flatMap {
+                        repository.sleepSessionsForDevice(it, from - SleepStager.maxMainSleepSpanS, nowSec)
+                    }
+                    cardiac.filter { nap ->
+                        off.none { (a, b) -> a < nap.end && b > nap.start } &&
+                            knownSleep.none { it.effectiveStartTs < nap.end && it.endTs > nap.start }
+                    }
+                }
+                if (owner != deviceId) return@launch
+                for (nap in proposals.filter { it.end > highWater }.sortedBy { it.end }) {
+                    val queued = NapStore.enqueue(context, nap, nowSec)
                     // Advance the mark past this nap's window so the same window isn't re-judged on the next
                     // overlapping offload — whether or not it newly queued (a dup the user already saw or
                     // dismissed is still "past"). NapStore's own dedup is the belt to this braces.
-                    NapPrefs.setHighWaterTs(context, decision.candidate.end)
+                    NapPrefs.setHighWaterTs(context, nap.end)
                     if (queued) {
-                        val mins = decision.candidate.durationS / 60
+                        val mins = nap.durationS / 60
                         log("Nap detection: queued a ~$mins-min nap for review.")
                     }
                 }

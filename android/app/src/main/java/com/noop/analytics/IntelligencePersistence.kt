@@ -1,6 +1,8 @@
 package com.noop.analytics
 
 import com.noop.data.DailyMetric
+import com.noop.data.GravitySample
+import com.noop.data.HrSample
 import com.noop.data.MetricSeriesRow
 import com.noop.data.ScoreInputProvenanceRow
 import com.noop.data.SleepSession
@@ -205,15 +207,58 @@ internal object IntelligencePersistence {
         }
     }
 
+    /** Track earlier automatic sessions while rescoring completed days from the same raw streams. */
+    class MotionRescore(rows: List<SleepSession>, finishedBefore: Long, offset: Long) {
+        private val byDay = rows.filter {
+            !it.userEdited && it.stagingSparse == true && it.motionJSON != null && it.endTs < finishedBefore
+        }.groupBy { AnalyticsEngine.dayString(it.endTs, offset) }
+        val superseded = ArrayList<SleepSession>()
+
+        fun consider(result: DayResult, hr: List<HrSample>, gravity: List<GravitySample>, wristOff: List<Pair<Long, Long>>) {
+            if (!result.gravitySparse) return
+            for (row in byDay[result.daily.day].orEmpty()) {
+                if (result.sleepSessions.none { it.start == row.startTs } && canRescoreMotionSession(row, hr, gravity, wristOff)) {
+                    superseded.add(row)
+                }
+            }
+        }
+    }
+
+    /** Verify the raw observations behind an older automatic motion session before retiring it. */
+    fun canRescoreMotionSession(
+        row: SleepSession, hr: List<HrSample>, gravity: List<GravitySample>, wristOff: List<Pair<Long, Long>>,
+    ): Boolean {
+        if (row.userEdited || row.stagingSparse != true || row.motionJSON == null ||
+            row.endTs - row.startTs !in 1..SleepStager.maxMainSleepSpanS) return false
+        if (gravity.binarySearchBy(row.startTs) { it.ts } < 0 || gravity.binarySearchBy(row.endTs) { it.ts } < 0) return false
+        val motion = SleepStager.sessionEpochMotion(row.startTs, row.endTs, gravity)
+        if (motion.none { it > 0 } || WhoopRepository.encodeDoubleArray(motion) != row.motionJSON) return false
+
+        // A pruned HR stream must not erase banked history. Require a pulse in every
+        // minute of the old session, allowing only gaps explicitly explained by wrist-off.
+        val first = row.startTs / 60
+        val last = (row.endTs - 1) / 60
+        val observed = BooleanArray((last - first + 1).toInt())
+        for (sample in hr) {
+            if (sample.ts >= row.endTs) break
+            if (sample.ts >= row.startTs) observed[(sample.ts / 60 - first).toInt()] = true
+        }
+        return observed.indices.all { i ->
+            val start = (first + i) * 60
+            observed[i] || wristOff.any { (a, b) -> a <= maxOf(start, row.startTs) && b >= minOf(start + 60, row.endTs) }
+        }
+    }
+
     suspend fun persistDetectedSleepDetails(
         repo: WhoopRepository,
         computedId: String,
         kept: List<SleepSession>,
         scoredNights: List<DayResult>,
+        superseded: List<SleepSession>,
     ) {
         // Only kept (not edited/dismissed) sessions receive their per-epoch motion and band-state arrays.
         // Missing streams remain absent rather than being materialised as synthetic zero arrays.
-        if (kept.isNotEmpty()) repo.upsertSleepSessions(kept, scoredNights.flatMap { it.restagedStarts }.toSet())
+        repo.upsertSleepSessions(kept, scoredNights.flatMap { it.restagedStarts }.toSet(), superseded)
         val keptStarts = kept.map { it.startTs }.toHashSet()
         val motionByStart = HashMap<Long, List<Double>>()
         val sleepStateByStart = HashMap<Long, List<Int>>()

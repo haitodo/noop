@@ -4342,7 +4342,7 @@
     <string name="ja_ext_g09_auto_illness_help">14 日分以上の履歴が必要です。2 つ以上の指標が同時にベースラインから外れると、「今日」画面のバナーと通知で1日最大1回お知らせします。</string>
     <string name="ja_ext_g09_auto_inactivity_blurb">長く座り続けているときに手首をやさしく振動させ、立ち上がって動くよう促します。履歴同期時のストラップの動きから推定するため、リアルタイムより1〜2回の同期分遅れます。</string>
     <string name="ja_ext_g09_auto_inactivity_enable_help">設定した時間を超えて座り続けると振動します。</string>
-    <string name="ja_ext_g09_auto_nap_blurb">履歴同期のたびにストラップの動きと心拍数から日中の仮眠候補を検出し、確認を求めます。推定による概算であり、あなたの許可なく NOOP が仮眠を睡眠記録に追加することはありません。</string>
+    <string name="ja_ext_g09_auto_nap_blurb">履歴の同期後に、日中の仮眠候補を確認できます。体動の記録がない場合は、心拍が落ち着いた時間帯を候補として表示します。実際に仮眠を取ったときに保存すると、睡眠記録に加わります。</string>
     <string name="ja_ext_g09_auto_nap_detail_hr">安静状態で安定、平均心拍 約%1$d bpm。</string>
     <string name="ja_ext_g09_auto_nap_detail_plain">安静状態で安定しています。</string>
     <string name="ja_ext_g09_auto_nap_help">同期データに日中の静かで落ち着いた時間帯が見つかると、保存またはスキップを選べるようここに表示します。</string>
@@ -4559,4 +4559,5 @@
     <string name="ja_ext_g10_report_effort_part">エフォート %1$s/%2$s</string>
     <string name="ja_ext_g10_report_workout_body">%1$s。ストラップの同期後に集計されました。</string>
     <string name="ja_ext_g10_report_workout_title">ワークアウトを記録: %1$s</string>
+    <string name="nap_review_pulse_only">体動の記録がない間に心拍が落ち着きました。この時間に仮眠を取りましたか？</string>
 </resources>

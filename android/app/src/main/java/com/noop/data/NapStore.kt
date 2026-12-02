@@ -71,6 +71,7 @@ object NapStore {
                     end = end,
                     meanHr = if (o.has("meanHr") && !o.isNull("meanHr")) o.optInt("meanHr") else null,
                     confidence = o.optDouble("confidence", 0.0),
+                    cardiacOnly = o.optBoolean("cardiacOnly", false),
                 )
             }.sortedByDescending { it.start }
         }.getOrDefault(emptyList())
@@ -88,6 +89,7 @@ object NapStore {
             o.put("end", c.end)
             if (c.meanHr != null) o.put("meanHr", c.meanHr) else o.put("meanHr", JSONObject.NULL)
             o.put("confidence", c.confidence)
+            if (c.cardiacOnly) o.put("cardiacOnly", true)
             arr.put(o)
         }
         prefs(context).edit().putString(KEY_PENDING, arr.toString()).apply()
@@ -98,6 +100,7 @@ object NapStore {
      * pending OR was previously dismissed — so the same offload window can be re-detected without
      * spamming the queue. Returns true when it was newly enqueued.
      */
+    @Synchronized
     fun enqueue(context: Context, candidate: NapCandidate, nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
         val current = pending(context, nowEpochSec)
         val pendingIds = current.map { idFor(it) }.toSet()
@@ -107,6 +110,7 @@ object NapStore {
     }
 
     /** Remove a candidate from the pending queue WITHOUT marking it dismissed (used after accept). */
+    @Synchronized
     fun remove(context: Context, id: String, nowEpochSec: Long = System.currentTimeMillis() / 1000L): List<NapCandidate> {
         val next = pending(context, nowEpochSec).filterNot { idFor(it) == id }
         writePending(context, next)
@@ -117,6 +121,7 @@ object NapStore {
      * Dismiss a candidate: drop it from pending AND record its id so a later re-detect can't re-queue it.
      * The dismissed-id set is pruned to the retention horizon so it can't grow without bound.
      */
+    @Synchronized
     fun dismiss(context: Context, id: String, nowEpochSec: Long = System.currentTimeMillis() / 1000L): List<NapCandidate> {
         val cutoff = nowEpochSec - (RETENTION_HOURS * 3600).toLong()
         // Keep only still-fresh dismissed ids, then record this one (pure prune, unit-tested).

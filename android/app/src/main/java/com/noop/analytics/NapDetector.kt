@@ -52,6 +52,7 @@ data class NapCandidate(
     val meanHr: Int?,
     /** 0..1 ordering confidence (motion quietness + HR settling). Not a probability, not a diagnosis. */
     val confidence: Double,
+    val cardiacOnly: Boolean = false,
 ) {
     val durationS: Long get() = end - start
 }
@@ -134,22 +135,25 @@ object NapDetector {
         smoothWindowSeconds: Double = DEFAULT_SMOOTH_WINDOW_S,
     ): Pair<Long, Long>? {
         val rows = gravity.sortedBy { it.ts }
-        if (rows.size < 2) return null
+        val run = quietRuns(rows, stillThresholdG, smoothWindowSeconds)
+            .maxByOrNull { rows[it.last].ts - rows[it.first].ts } ?: return null
+        return rows[run.first].ts to rows[run.last].ts
+    }
+
+    private fun quietRuns(
+        rows: List<GravitySample>, stillThresholdG: Double, smoothWindowSeconds: Double,
+    ): List<IntRange> {
+        if (rows.size < 2) return emptyList()
         val motion = WorkoutDetector.activitySeries(rows)
         val smoothed = WorkoutDetector.smoothedIntensity(motion, smoothWindowSeconds)
         val ts = motion.map { it.ts }
         val n = ts.size
 
-        var bestStart = -1L
-        var bestEnd = -1L
+        val runs = ArrayList<IntRange>()
         var runStart = -1
         fun closeRun(endIdx: Int) {
             if (runStart in 0..endIdx) {
-                val s = ts[runStart]
-                val e = ts[endIdx]
-                if (bestStart < 0 || (e - s) > (bestEnd - bestStart)) {
-                    bestStart = s; bestEnd = e
-                }
+                runs.add(runStart..endIdx)
             }
             runStart = -1
         }
@@ -162,31 +166,29 @@ object NapDetector {
             }
         }
         closeRun(n - 1)
-        return if (bestStart < 0) null else bestStart to bestEnd
+        return runs
     }
 
     /** Mean HR (bpm) over `[start, end]`, or null when no sample fell in the window. */
     fun meanHrIn(hr: List<HrRow>, start: Long, end: Long): Int? {
         val inWindow = hr.filter { it.ts in start..end && it.bpm in 25..220 }
-        if (inWindow.isEmpty()) return null
-        return (inWindow.sumOf { it.bpm }.toDouble() / inWindow.size).toInt()
+        return meanBpm(inWindow)
     }
+
+    private fun meanBpm(rows: List<HrRow>): Int? =
+        if (rows.isEmpty()) null else (rows.sumOf { it.bpm.toLong() }.toDouble() / rows.size).toInt()
+
+    private fun hasPulseCoverage(pulses: List<HrRow>, start: Long, end: Long): Boolean =
+        pulses.isNotEmpty() && pulses.first().ts - start <= MAX_GAP_S && end - pulses.last().ts <= MAX_GAP_S &&
+            (1 until pulses.size).all { pulses[it].ts - pulses[it - 1].ts <= MAX_GAP_S }
 
     /**
      * Classify the candidate window. Pure: pass the freshly-arrived [gravity] + [hr] for the window, the
      * person's [restingHr] (null if unknown), the [config], and the time bounds IN.
      *
-     * The tri-state logic, in order:
-     *   1. Feature OFF → INCONCLUSIVE with no candidate (the caller simply does nothing).
-     *   2. Window NOT dense ([isWindowDense] false) → INCONCLUSIVE (can't judge from sparse data).
-     *   3. No sustained quiet run, OR the longest run is shorter than [minNapMinutes] → NONE (had dense
-     *      data, person was moving — confidently not a nap).
-     *   4. A quiet run ≥ [minNapMinutes] but longer than [maxNapMinutes] → INCONCLUSIVE (could be main
-     *      sleep we must not mislabel as a nap).
-     *   5. A quiet run in `[min, max]` with resting HR known and the window's mean HR NOT settled
-     *      (> restingHr + margin) → NONE (still but awake — e.g. reading, screen time).
-     *   6. A quiet run in `[min, max]` with HR settled (or resting HR unknown but motion clearly napping)
-     *      → NAP, offered as a review card.
+     * Consider each quiet run independently. A longer seated period with elevated HR must not
+     * hide a shorter nap. Report the longest eligible run, or INCONCLUSIVE when a sustained
+     * quiet period lacks the coverage to judge it.
      *
      * When resting HR is UNKNOWN we still allow a NAP verdict on a sufficiently long, sufficiently quiet
      * run, but at lower [confidence] — we never fabricate an HR band we don't have.
@@ -199,38 +201,36 @@ object NapDetector {
     ): NapDecision {
         if (!config.enabled) return NapDecision(NapVerdict.INCONCLUSIVE, null)
 
-        if (!isWindowDense(gravity)) return NapDecision(NapVerdict.INCONCLUSIVE, null)
-
-        val quiet = longestQuietRun(
-            gravity,
-            stillThresholdG = config.stillThresholdG,
-            smoothWindowSeconds = config.smoothWindowSeconds,
-        ) ?: return NapDecision(NapVerdict.NONE, null)
-
-        val (start, end) = quiet
-        val durationMin = (end - start) / 60.0
-        if (durationMin < config.minNapMinutes) return NapDecision(NapVerdict.NONE, null)
-        // Too long to safely call a "nap" — could be main sleep; don't mislabel either way.
-        if (durationMin > config.maxNapMinutes) return NapDecision(NapVerdict.INCONCLUSIVE, null)
-
-        val meanHr = meanHrIn(hr, start, end)
-
-        // HR gate when we know the resting band: a settled HR confirms sleep; an elevated one means
-        // "still but awake", which is confidently NOT a nap.
-        if (restingHr != null && meanHr != null) {
-            val settled = meanHr <= restingHr + config.hrSettleMarginBpm
-            if (!settled) return NapDecision(NapVerdict.NONE, null)
+        val rows = gravity.sortedBy { it.ts }
+        if (!isWindowDense(rows)) return NapDecision(NapVerdict.INCONCLUSIVE, null)
+        var verdict = NapVerdict.NONE
+        val runs = quietRuns(rows, config.stillThresholdG, config.smoothWindowSeconds)
+        for (run in runs.sortedByDescending { rows[it.last].ts - rows[it.first].ts }) {
+            val start = rows[run.first].ts
+            val end = rows[run.last].ts
+            val durationMin = (end - start) / 60.0
+            if (durationMin < config.minNapMinutes) break
+            // A burst of 1 Hz rows can make the median gap small while most of the
+            // proposed nap is unobserved. Check elapsed coverage inside this run.
+            val covered = (run.first until run.last).sumOf { minOf(rows[it + 1].ts - rows[it].ts, DEFAULT_MAX_MEDIAN_GAP_S) }
+            if (durationMin > config.maxNapMinutes || run.last - run.first + 1 < DEFAULT_MIN_GRAVITY_SAMPLES ||
+                covered * 2 < end - start) {
+                verdict = NapVerdict.INCONCLUSIVE
+                continue
+            }
+            val pulses = hr.filter { it.ts in start..end && it.bpm in 25..220 }.sortedBy { it.ts }
+            val meanHr = meanBpm(pulses)
+            if (restingHr != null) {
+                if (meanHr == null || !hasPulseCoverage(pulses, start, end)) {
+                    verdict = NapVerdict.INCONCLUSIVE
+                    continue
+                }
+                if (meanHr > restingHr + config.hrSettleMarginBpm) continue
+            }
+            return NapDecision(NapVerdict.NAP, NapCandidate(start, end, meanHr,
+                confidenceFor(durationMin, restingHr, meanHr, config)))
         }
-
-        return NapDecision(
-            NapVerdict.NAP,
-            NapCandidate(
-                start = start,
-                end = end,
-                meanHr = meanHr,
-                confidence = confidenceFor(durationMin, restingHr, meanHr, config),
-            ),
-        )
+        return NapDecision(verdict, null)
     }
 
     /**

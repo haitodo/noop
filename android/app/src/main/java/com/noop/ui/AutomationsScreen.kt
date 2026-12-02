@@ -470,7 +470,8 @@ private fun napWindowLabel(nap: NapCandidate, ctx: android.content.Context): Str
 
 @Composable
 private fun napDetailLabel(nap: NapCandidate): String =
-    if (nap.meanHr != null) stringResource(R.string.ja_ext_g09_auto_nap_detail_hr, nap.meanHr)
+    if (nap.cardiacOnly) stringResource(R.string.nap_review_pulse_only)
+    else if (nap.meanHr != null) stringResource(R.string.ja_ext_g09_auto_nap_detail_hr, nap.meanHr)
     else stringResource(R.string.ja_ext_g09_auto_nap_detail_plain)
 
 // MARK: - Per-weekday wake-time overrides (PR #554 reimpl under NoopApp)

@@ -432,7 +432,7 @@ object AnalyticsEngine {
         // [sleepSessionFromProvided]. The fix for #804: a ring sends no gravity vector, so detectSleep stages
         // nothing and the night scored blank even though the ring's hypnogram was persisted + shown on the
         // timeline. Provided sessions are PRE-staged: they bypass detectSleep AND wake refinement. Where a
-        // provided session overlaps a detected one the PROVIDED session wins; a non-overlapping detected nap
+        // device hypnogram overlaps a detected night the device wins; a non-overlapping detected nap
         // survives. Each provided session's nightly restingHR/avgHRV is re-derived here from this day's hr/rr
         // when the stored row carried none. Default empty (every WHOOP / pure caller) = motion-only path.
         providedSleep: List<DetectedSleep> = emptyList(),
@@ -490,8 +490,7 @@ object AnalyticsEngine {
         // #804 Fix A: fold in the caller's device-provided hypnogram (see [providedSleep]). Empty = the
         // byte-identical motion-only path. Otherwise enrich each provided session's nightly restingHR/avgHRV
         // from THIS day's hr/rr over its window (the stored ring row carries neither), using the SAME helpers
-        // detectSleep populates a session with, then keep only the detected sessions that DON'T overlap a
-        // provided one (provided is authoritative where they collide; a separate nap survives).
+        // detectSleep populates a session with, then reconcile device, motion and cardiac sessions.
         val allSessions: List<DetectedSleep> = if (providedSleep.isEmpty()) {
             refinedSessions
         } else {
@@ -508,12 +507,7 @@ object AnalyticsEngine {
                     avgHRV = s.avgHRV ?: SleepStager.sessionAvgHRV(s.start, s.end, rrSorted),
                 )
             }
-            // SleepFallback admits a cardiac night only when it lacks sufficient in-window
-            // motion. A short detected fragment inside it must not truncate that night.
-            val keptDetected = refinedSessions.filter { d ->
-                enrichedProvided.none { it.start < d.end && d.start < it.end }
-            }
-            keptDetected + enrichedProvided
+            SleepFallback.reconcile(refinedSessions, enrichedProvided)
         }
         // Sessions attributed to `day` = those whose end falls on `day` (LOCAL day, #277). `day` is
         // the caller's local-day key; attribute by the same offset so the bucket and the key agree.

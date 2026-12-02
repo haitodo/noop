@@ -36,13 +36,16 @@ object NapPrefs {
      */
     fun highWaterTs(context: Context): Long = prefs(context).getLong(KEY_HIGH_WATER, 0L)
 
-    fun setHighWaterTs(context: Context, ts: Long) =
-        prefs(context).edit().putLong(KEY_HIGH_WATER, ts).apply()
+    @Synchronized
+    fun setHighWaterTs(context: Context, ts: Long) {
+        if (ts > highWaterTs(context)) prefs(context).edit().putLong(KEY_HIGH_WATER, ts).apply()
+    }
 
     /**
      * Return the effective high-water mark, seeding it to [nowSec] the first time it's read (so the very
      * first offload after enabling can't surface historical naps). Idempotent once seeded.
      */
+    @Synchronized
     fun highWaterOrSeed(context: Context, nowSec: Long): Long {
         val existing = highWaterTs(context)
         if (existing > 0L) return existing

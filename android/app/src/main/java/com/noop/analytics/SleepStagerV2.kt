@@ -571,6 +571,9 @@ object SleepStagerV2 {
         "rem" to 1.0 * c - remLatencyGuard(minutesSinceOnset),
         "light" to 0.0, "awake" to 0.0)
 
+    internal fun remClockBonus(prior: Double, sensorEvidence: Double, motionDropout: Boolean): Double =
+        if (motionDropout) minOf(prior, sensorEvidence.coerceAtLeast(0.0)) else prior
+
     /** Sustained non-wake run, in 30 s epochs, that establishes sleep onset — 10 epochs = 5 minutes.
      *  Measured against PSG onset on sleep-accel (n = 31 subjects): bias −3.8 min, MAE 7.4 min. */
     internal const val onsetSustainedEpochs = 10
@@ -663,6 +666,7 @@ object SleepStagerV2 {
         // Held as the concrete HashMap (not the read-only `Map` view) so pass 2 can add the REM-latency guard
         // in place; `viterbi` still takes `List<Map<…>>`, which this satisfies by List's covariance.
         val seq = ArrayList<HashMap<String, Double>>(feats.size)
+        val motionRecorded = feats.any { it.withinEpochMotion }
         for (f in feats) {
             val zhrv = zhr(f.hr); val zhvv = zhv(f.hrVar); val zmvv = zmv(f.moveFrac)
             val gate = deepGateSlope * maxOf(0.0, fpct(f.hrFlat11) - deepGateThresh)
@@ -680,9 +684,17 @@ object SleepStagerV2 {
             em["awake"] = 1.0 * zmvv + awakeCardiac + baseLogPrior["awake"]!!
             // Guard DISABLED here (infinity ⇒ [remLatencyGuard] = 0); pass 2 below adds it once onset is known.
             val pr = cyclePrior(f.clock, Double.POSITIVE_INFINITY)
-            for (s in stageNames) em[s] = em[s]!! + pr[s]!!
             if (f.jerkMax > f.jerkScale * jerkFloorGateMult) em["awake"] = em["awake"]!! + motionGateBoost
             f.respReg?.let { rg -> val z = zrg(rg); em["deep"] = em["deep"]!! + respWeight * z; em["rem"] = em["rem"]!! - respWeight * z }
+            // Without a motion pair the wrist provides no evidence of REM atonia. The
+            // later-night prior can reinforce measured cardiac/respiratory support, but
+            // should not dominate it on its own. The onset penalty still applies in pass 2.
+            val remEvidence = em.getValue("rem") - baseLogPrior.getValue("rem")
+            for (s in stageNames) {
+                val prior = pr.getValue(s)
+                val bonus = if (s == "rem") remClockBonus(prior, remEvidence, motionRecorded && f.moveFrac == null) else prior
+                em[s] = em.getValue(s) + bonus
+            }
             seq.add(em)
         }
 
