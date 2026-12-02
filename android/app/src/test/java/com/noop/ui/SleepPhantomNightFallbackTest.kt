@@ -84,6 +84,29 @@ class SleepPhantomNightFallbackTest {
         assertNull(fallbackSleepModel(listOf(day("2026-07-01", false))))
     }
 
+    @Test
+    fun hostedStagesUseRecordedTimelineFromTheStageBearingDay() {
+        fun timed(session: SleepSession): SleepSession {
+            val middle = session.startTs + 3 * 3_600
+            return session.copy(stagesJSON = """
+                [{"start":${session.startTs},"end":$middle,"stage":"light"},
+                 {"start":$middle,"end":${session.endTs},"stage":"deep"}]
+            """.trimIndent())
+        }
+        val anchor = timed(realNight(1))
+        val newer = timed(realNight(0))
+        val days = listOf(day(localDayString(anchor.endTs), true), day(localDayString(newer.endTs), false))
+        val middle = anchor.startTs + 3 * 3_600
+
+        val model = checkNotNull(fallbackSleepModel(days, sessions = listOf(anchor, newer)))
+        assertEquals(
+            listOf(PersistedSegment(anchor.startTs, middle, "light"), PersistedSegment(middle, anchor.endTs, "deep")),
+            model.hypnogramSegments,
+        )
+        val totalsOnly = checkNotNull(fallbackSleepModel(days, sessions = listOf(realNight(1), newer)))
+        assertNull(totalsOnly.hypnogramSegments)
+    }
+
     /** The phantom's own day keeps a HERO with a real edit anchor: the user can immediately re-edit
      *  or delete the bad night. `session` is the phantom row itself (its detected key intact). */
     @Test

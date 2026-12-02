@@ -774,7 +774,7 @@ fun SettingsScreen(
     // Trend charts (Line / Bar) — flips the Trends tab between the gradient line and value-ramp bars.
     // Display-only; SharedPreferences isn't reactive, so mirror into local state and persist on select.
     var trendChartStyle by remember { mutableStateOf(UnitPrefs.trendChartStyle(context)) }
-    var sleepChartStyle by remember { mutableStateOf(UnitPrefs.sleepChartStyle(context)) }
+    val sleepChartStyle by sleepChartStyleState()
     // In-app quiet motion (#941), default OFF. The process-wide preference observer in NoopMotion makes
     // this take effect on every currently composed looping surface as soon as the switch is flipped.
     var quietMotion by remember { mutableStateOf(NoopPrefs.quietMotion(context)) }
@@ -1693,10 +1693,7 @@ fun SettingsScreen(
                             else -> uiString(R.string.settings_chart_classic)
                         }
                     },
-                    onSelect = { style ->
-                        sleepChartStyle = style
-                        UnitPrefs.setSleepChartStyle(context, style)
-                    },
+                    onSelect = { style -> UnitPrefs.setSleepChartStyle(context, style) },
                     // Three segments share the row width equally so the labels can't widen the card past
                     // the screen (the component's own guidance for longer option sets).
                     adaptsToAvailableWidth = true,

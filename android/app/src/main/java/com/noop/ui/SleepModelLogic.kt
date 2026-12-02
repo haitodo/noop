@@ -326,11 +326,19 @@ internal fun fallbackSleepModel(
     sessions: List<SleepSession> = emptyList(),
     todayKey: String = logicalDayKeyNow(),
     is24h: Boolean = true,   // #1821, threaded to the hero's clock label
+    habitualMidsleepSec: Long? = null,
 ): SleepModel? {
-    val anchorDay = days.lastOrNull {
+    val anchor = days.lastOrNull {
         (it.deepMin ?: 0.0) + (it.remMin ?: 0.0) + (it.lightMin ?: 0.0) > 0.0
-    }?.day ?: return null
-    return buildSleepModel(days, null, imported, selectedDay = anchorDay,
+    } ?: return null
+    // The hosted Stages card needs the anchor night's timeline just like the Sleep tab.
+    val blocks = sessions.filter { localDayString(it.endTs) == anchor.day }.ifEmpty {
+        sessions.filter { AnalyticsEngine.dayString(it.endTs) == anchor.day }
+    }
+    val night = selectNight(listOf(blocks), listOf(anchor), 0, habitualMidsleepSec, is24h = is24h)
+        ?.takeIf { it.realSegments != null }
+    return buildSleepModel(days, night?.session, imported, selectedDay = anchor.day,
+        heroStages = night?.groupStages, heroSegments = night?.groupSegments,
         napSleepMinByDay = napSleepMinByDay, sessions = sessions, todayKey = todayKey, is24h = is24h)
 }
 
@@ -380,7 +388,7 @@ internal suspend fun buildHostedSleepModel(
     )
 
     val napSleepMinByDay = napSleepMinutesByDay(sleeps, habitualMidsleep)
-    return fallbackSleepModel(days, imported, napSleepMinByDay, sessions = sleeps)
+    return fallbackSleepModel(days, imported, napSleepMinByDay, sessions = sleeps, habitualMidsleepSec = habitualMidsleep)
 }
 
 /**

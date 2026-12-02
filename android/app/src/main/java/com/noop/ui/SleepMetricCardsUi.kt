@@ -297,6 +297,7 @@ private fun DebtDeltaBars(ledger: SleepDebtLedger) {
 @Composable
 internal fun StagesHostCard(m: SleepModel) {
     val s = m.stages
+    val chartStyle = sleepChartStyleState().value
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         // Read-only header: the night's span label in the trailing slot — NO ◀/▶ nav controls.
         SectionHeader(
@@ -313,7 +314,6 @@ internal fun StagesHostCard(m: SleepModel) {
         }
         val real = m.realSegments?.takeIf { it.size >= 2 }
         if (real != null) {
-            val chartStyle = UnitPrefs.sleepChartStyle(LocalContext.current)
             val filledSegments = m.hypnogramSegments?.takeIf { it.size >= 2 }
             if (chartStyle != SleepChartStyle.CLASSIC && filledSegments != null) {
                 SleepChartCard(

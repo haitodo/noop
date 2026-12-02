@@ -1,6 +1,11 @@
 package com.noop.ui
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -236,6 +241,23 @@ object UnitPrefs {
     /** Persist the Sleep stage-chart style. Display-only — no re-score. */
     fun setSleepChartStyle(context: Context, style: SleepChartStyle) {
         NoopPrefs.of(context).edit().putString(KEY_SLEEP_CHART_STYLE, style.raw).apply()
+    }
+}
+
+/** Keep the settings control and already composed charts in sync with the saved style. */
+@Composable
+internal fun sleepChartStyleState(): State<SleepChartStyle> {
+    val context = LocalContext.current
+    val prefs = NoopPrefs.of(context)
+    return produceState(UnitPrefs.sleepChartStyle(context), prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == UnitPrefs.KEY_SLEEP_CHART_STYLE || key == null) {
+                value = UnitPrefs.sleepChartStyle(context)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        value = UnitPrefs.sleepChartStyle(context)
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 }
 

@@ -545,6 +545,7 @@ fun SleepScreen(
     val dayTimeline = remember(night) {
         night?.let { sleepDayChartTimeline(sleepDayBlocks(it.session, it.heroGroup), it.napBlocks) }
     }
+    val chartStyle by sleepChartStyleState()
     val overviewStages = dayTimeline?.stages ?: display?.stages
     val asleepMinutes = overviewStages?.asleep ?: daily?.totalSleepMin?.takeIf { it.isFinite() && it > 0 }
 
@@ -596,8 +597,8 @@ fun SleepScreen(
     // newest stage-bearing day instead of vanishing. The HERO stays on `model`/`display` (an
     // honest no-stage-data fallback for the bad day, edit pencil reachable). Null only when NO day
     // has stage data: the true first-run empty state.
-    val tilesModel = remember(model, days, imported, napSleepMinByDay, sleeps) {
-        model ?: fallbackSleepModel(days, imported, napSleepMinByDay, sessions = sleeps)
+    val tilesModel = remember(model, days, imported, napSleepMinByDay, sleeps, habitualMidsleep) {
+        model ?: fallbackSleepModel(days, imported, napSleepMinByDay, sessions = sleeps, habitualMidsleepSec = habitualMidsleep)
     }
 
     // Jump straight to a night by its (local) wake-day — the center date block opens a picker.
@@ -729,7 +730,7 @@ fun SleepScreen(
                     asleepMinutes = asleepMinutes,
                     stages = overviewStages,
                     includesNaps = dayTimeline != null && !night?.napBlocks.isNullOrEmpty(),
-                    palette = if (hasTimedStages) UnitPrefs.sleepChartStyle(context).stagePalette else SleepStagePalette.NOOP,
+                    palette = if (hasTimedStages) chartStyle.stagePalette else SleepStagePalette.NOOP,
                     score = heroPerformanceScore(wakeDay, daily, imported),
                     source = stringResource(restHeroSourceRes(imported, wakeDay, activeIsOura)),
                 )
@@ -792,6 +793,7 @@ fun SleepScreen(
                     Hero(
                 display = display,
                 dayTimeline = dayTimeline,
+                chartStyle = chartStyle,
                 activeIsOura = activeIsOura,
                 nightHr = nightHr,
                 // #2199: never the SleepModel's label here — that model resolves to the NEWEST night, not
@@ -1234,6 +1236,7 @@ private fun DeletedSleepWindowsCard(
 private fun Hero(
     display: HeroDisplay?,
     dayTimeline: SleepDayTimeline?,
+    chartStyle: SleepChartStyle,
     // Whether the active strap is an Oura ring — names an Oura night's provenance and captions its split as
     // the ring's RAW on-device stages. Read/UI only. Mirrors macOS Repository.activeDeviceIsOura.
     activeIsOura: Boolean = false,
@@ -1332,7 +1335,6 @@ private fun Hero(
                 // #sleep-chart-style: the opt-in FILLED stepped hypnogram when the user selected it AND the
                 // night has real timestamped segments; otherwise the classic per-stage-rows timeline (the
                 // default, unchanged for everyone who doesn't switch).
-                val chartStyle = UnitPrefs.sleepChartStyle(LocalContext.current)
                 val filledSegments = dayTimeline?.segments ?: display?.hypnogramSegments?.takeIf { it.size >= 2 }
                 val chartStart = dayTimeline?.start ?: windowOnsetTs ?: session?.effectiveStartTs
                 val chartEnd = dayTimeline?.end ?: windowWakeTs ?: session?.endTs
