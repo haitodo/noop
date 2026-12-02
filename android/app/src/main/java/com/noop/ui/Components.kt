@@ -232,10 +232,7 @@ fun DataPendingNote(title: String, body: String, modifier: Modifier = Modifier) 
 
 // MARK: - SyncingHistoryNote — pulsing "history sync in progress" line (#77)
 //
-// Shown above a screen's empty state while the strap's historical offload runs, so a half-loaded
-// screen ("No nights here yet") reads as in-progress rather than final. Shows the honest live
-// signal — chunks pulled so far — never a percent (total pending is unknowable from the protocol,
-// so a determinate bar would lie).
+// The strap reports chunks pulled during the transfer. Its total chunk count is unknown.
 
 @Composable
 fun SyncingHistoryNote(chunks: Int, modifier: Modifier = Modifier) {
@@ -244,7 +241,7 @@ fun SyncingHistoryNote(chunks: Int, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        StatePill("Syncing strap history…", tone = StrandTone.Accent, pulsing = true)
+        StatePill(stringResource(R.string.fgs_title_syncing), tone = StrandTone.Accent, pulsing = true)
         if (chunks > 0) {
             Text(
                 uiString(R.string.l10n_components_chunks_chunks_pulled_cec186cf, chunks),

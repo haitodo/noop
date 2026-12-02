@@ -1499,6 +1499,12 @@ fun TodayScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 )
             }
+            if (liveSnap.backfilling) {
+                SyncingHistoryNote(
+                    chunks = liveSnap.syncChunksThisSession,
+                    modifier = Modifier.padding(top = Metrics.space8),
+                )
+            }
         }
         }
 
@@ -1530,8 +1536,6 @@ fun TodayScreen(
         // the Updates inbox (restorable from there). Only anchored to today (offset 0).
         if (displayMetric?.recovery == null) {
             item {
-            // While the strap is mid-offload, say so, empty tiles read as final otherwise (#77).
-            if (liveSnap.backfilling) SyncingHistoryNote(chunks = liveSnap.syncChunksThisSession)
             // Explained score state (COMPONENT 2): when there's no own number to show, say WHY and WHAT to
             // do. "Calibrating" (N more nights, no fake number), "Last night · <date>" (#802 carry-over)
             // or "Needs the strap" (no data overnight). The carried Charge now draws a dimmed filled ring on
@@ -2663,9 +2667,7 @@ private fun LiquidTodayHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // #245: compact sync-status chip, shown for EVERY user — syncing / last-synced / experimental,
-            // so the absence of active syncing reads as caught-up (the full SyncingHistoryNote is gated on
-            // recovery == null). Twin of iOS SyncStatusChip.
+            // #245: keep the last-sync status visible after the progress note disappears.
             SyncStatusChip(
                 backfilling = backfilling, chunks = syncChunksThisSession,
                 lastSyncAt = lastSyncAt, historySyncExperimental = historySyncExperimental,
@@ -2707,13 +2709,7 @@ private fun LiquidTodayHeader(
     }
 }
 
-/** #245: compact sync-status chip for the Today top bar, shown to EVERY user. The full-width
- *  SyncingHistoryNote is gated on `recovery == null`, so an established user (and especially a WHOOP 5/MG
- *  owner, whose history offloads are rare) saw no sync feedback on Today. THREE states so the ABSENCE of
- *  active syncing reads as "caught up", not "missing indicator" (the real #245 confusion): actively
- *  offloading → ⟳ N; idle with a known last-sync → ✓ Xm; a 5/MG whose history sync is experimental
- *  (live-connected, no completed offload yet) → ✓ live. Nothing shows only on a true cold start (the
- *  building-scores note owns that). Twin of iOS SyncStatusChip. DRAFT (#245): final styling/wording TBD. */
+/** Compact Today status for active transfers, the last completed sync, or experimental live mode. */
 @Composable
 private fun SyncStatusChip(
     backfilling: Boolean,
