@@ -32,21 +32,22 @@ class BottomBarAutoHideTest {
         assertFalse(shouldHideBar(autoHide = true, overlay = false, scrollingDown = false))
     }
 
-    /** A drag has to exceed the threshold before it counts, or a fingertip tremor flickers the bar. */
-    @Test fun tinyScrollsDoNotFlipTheDirection() {
-        assertEquals(null, scrollDirectionChange(delta = -0.5f, threshold = 3f))
-        assertEquals(null, scrollDirectionChange(delta = 2.9f, threshold = 3f))
-        // Content moving UP (negative delta) is the user scrolling DOWN into the page.
-        assertEquals(true, scrollDirectionChange(delta = -8f, threshold = 3f))
-        assertEquals(false, scrollDirectionChange(delta = 8f, threshold = 3f))
+    @Test fun jitterDoesNotFlipTheDirection() {
+        val direction = BarScrollDirection(threshold = 3f)
+        repeat(10) {
+            assertEquals(null, direction.onDelta(2f))
+            assertEquals(null, direction.onDelta(-2f))
+        }
+        assertEquals(true, direction.onDelta(-8f))
+        assertEquals(false, direction.onDelta(8f))
     }
 
-    /** Reduce Motion keeps the bar put: a bar that vanishes without animation reads as a glitch. */
-    @Test fun reduceMotionPinsTheBarVisible() {
-        assertEquals(0f, barCollapseFraction(hidden = true, reduceMotion = true), 0f)
-        assertEquals(0f, barCollapseFraction(hidden = false, reduceMotion = true), 0f)
-        assertEquals(1f, barCollapseFraction(hidden = true, reduceMotion = false), 0f)
-        assertEquals(0f, barCollapseFraction(hidden = false, reduceMotion = false), 0f)
+    @Test fun slowDragsHideAndRevealTheBar() {
+        val direction = BarScrollDirection(threshold = 3f)
+        repeat(2) { assertEquals(null, direction.onDelta(-1f)) }
+        assertEquals(true, direction.onDelta(-1f))
+        repeat(2) { assertEquals(null, direction.onDelta(1f)) }
+        assertEquals(false, direction.onDelta(1f))
     }
 
     /**

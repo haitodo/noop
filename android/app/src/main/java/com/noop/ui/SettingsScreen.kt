@@ -1914,15 +1914,10 @@ fun SettingsScreen(
             // #1839: hide the bar while scrolling down, bring it back on scrolling up. Only does anything
             // with the overlay on, because in the slot layout the space is reserved and hiding the bar
             // would leave an empty band — so the row is disabled rather than silently inert.
-            // Reduce Motion pins the bar visible (a bar that vanishes without animation reads as a
-            // glitch), so with it on the toggle would flip and change nothing. A switch that silently
-            // does nothing is worse than one that is plainly unavailable, so it greys out for the same
-            // reason it does without the overlay.
-            val autoHideAvailable = BottomBarStyleStore.overlay && !rememberReduceMotion()
             SettingsFormRow(label = uiString(R.string.l10n_settings_screen_hide_bar_when_scrolling_b077d9f3)) {
                 Switch(
                     checked = BottomBarStyleStore.autoHide,
-                    enabled = autoHideAvailable,
+                    enabled = BottomBarStyleStore.overlay,
                     onCheckedChange = { BottomBarStyleStore.setAutoHide(context, it) },
                 )
             }
@@ -1935,8 +1930,11 @@ fun SettingsScreen(
             // either way the bar is held a moment longer so the result is visible after the finger lifts.
             LaunchedEffect(BottomBarStyleStore.scale, BottomBarStyleStore.opacityStep) {
                 BottomBarStyleStore.pinPreview(true)
-                delay(1_500)
-                BottomBarStyleStore.pinPreview(false)
+                try {
+                    delay(1_500)
+                } finally {
+                    BottomBarStyleStore.pinPreview(false)
+                }
             }
             SettingsRowDivider()
             // Size. A dropdown of fixed multipliers rather than a slider: these are the sizes worth

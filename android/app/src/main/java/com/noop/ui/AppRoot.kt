@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -311,28 +312,18 @@ internal fun shouldHideBar(
     pinned: Boolean = false,
 ): Boolean = !pinned && autoHide && overlay && scrollingDown
 
-/**
- * #1839: does this scroll delta change the direction, or is it noise?
- *
- * Returns true for "scrolling down into the page", false for up, and null when the movement is under
- * [threshold] and should be ignored — without that, a fingertip tremor flickers the bar continuously.
- * A NEGATIVE delta means content moved up, which is the user scrolling down.
- */
-internal fun scrollDirectionChange(delta: Float, threshold: Float): Boolean? = when {
-    delta <= -threshold -> true
-    delta >= threshold -> false
-    else -> null
-}
+/** Accumulate vertical travel so slow drags count and small back-and-forth motions cancel out. */
+internal class BarScrollDirection(private val threshold: Float) {
+    private var travel = 0f
 
-/**
- * #1839: the 0..1 collapse fraction the bar's transform rides.
- *
- * Reduce Motion pins it to 0 — VISIBLE — rather than snapping between hidden and shown. A bar that
- * teleports away without animation reads as a glitch, and someone who has asked for less motion is the
- * last person who should get that. #90 snapped to 0/1 instead; keeping the bar put is the kinder reading.
- */
-internal fun barCollapseFraction(hidden: Boolean, reduceMotion: Boolean): Float =
-    if (reduceMotion) 0f else if (hidden) 1f else 0f
+    fun onDelta(delta: Float): Boolean? {
+        travel += delta
+        if (kotlin.math.abs(travel) < threshold) return null
+        val scrollingDown = travel < 0f
+        travel = 0f
+        return scrollingDown
+    }
+}
 
 /**
  * #1836: which bottom-bar layout to use, snapshot-backed so the Settings toggle applies without a
@@ -540,15 +531,13 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
     // startup, then stable.
     var barHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val barHeight = with(density) { barHeightPx.toDp() }
     // #1839: auto-hide. ONE NestedScrollConnection on the shell means every screen gets the behaviour with
     // no per-screen wiring — scrollable children dispatch their deltas up to it. onPreScroll only flips a
     // Boolean, and only on a movement past the threshold, so a fingertip tremor cannot flicker the bar.
-    var scrollingDown by remember { mutableStateOf(false) }
-    val reduceMotion = rememberReduceMotion()
+    var scrollingDown by remember(currentRoute) { mutableStateOf(false) }
+    val skipBarAnimation = rememberReduceMotion() || rememberPowerSaveMode()
     val hidden = shouldHideBar(BottomBarStyleStore.autoHide, BottomBarStyleStore.overlay, scrollingDown,
                                pinned = BottomBarStyleStore.previewPinned)
-    val collapseTarget = barCollapseFraction(hidden, reduceMotion)
     // The transform is a graphicsLayer only — GPU, per frame, NO relayout — so content never reflows as
     // the bar comes and goes and scrolling stays smooth. (The approach #90 got right.)
     // Held as the State, not unwrapped with `by`, ON PURPOSE. Reading a `Float` in composition would
@@ -559,18 +548,18 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
     //   - presence is a derivedStateOf, so composition is invalidated once when the bar appears or
     //     disappears, not sixty times a second while it moves.
     val collapseState = animateFloatAsState(
-        targetValue = collapseTarget,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = if (hidden) 1f else 0f,
+        animationSpec = if (skipBarAnimation) snap() else tween(durationMillis = 220),
     )
     val barPresent by remember { derivedStateOf { collapseState.value < 1f } }
     // Landing on a new screen with no visible way to navigate is disorienting, and the bar cannot be
     // tapped to fix it because it is the thing that is hidden. Reset on every route change so a screen
     // always opens with its navigation present; scrolling down again hides it as before.
-    LaunchedEffect(currentRoute) { scrollingDown = false }
-    val autoHideScroll = remember {
+    val autoHideScroll = remember(currentRoute, density) {
+        val direction = BarScrollDirection(with(density) { 3.dp.toPx() })
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                scrollDirectionChange(available.y, threshold = 3f)?.let { scrollingDown = it }
+                direction.onDelta(available.y)?.let { scrollingDown = it }
                 return Offset.Zero
             }
         }
