@@ -1,5 +1,9 @@
 package com.noop.ui
 
+import com.noop.analytics.CoachSuggestions
+import com.noop.testStringLookup
+import java.util.Locale
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,14 +44,14 @@ class CoachCardTest {
         assertTrue(DashboardCard.COACH.unit.isEmpty())
     }
 
-    /**
-     * The launcher and the full screen must offer the SAME prompts. Two lists drift the moment either is
-     * edited, and the launcher exists to be a shortcut INTO the screen, not a second, different Coach.
-     */
     @Test
-    fun `the launcher and the coach screen share one prompt list`() {
-        assertEquals(CoachPrompts.SUGGESTIONS, SUGGESTED_PROMPTS)
-        assertTrue("the shared list must not be empty", CoachPrompts.SUGGESTIONS.isNotEmpty())
+    fun `the launcher composer and follow ups offer Japanese questions`() {
+        val getString = testStringLookup(Locale.JAPANESE, "coach_prompts")
+        val composer = CoachSuggestions.Prompt.entries.map(CoachPrompts::resource)
+        assertEquals(CoachPrompts.launcher.first(), composer.first())
+        for (id in CoachPrompts.launcher + composer + CoachPrompts.followUp) {
+            assertTrue(getString(id, emptyArray()).any { it in 'ぁ'..'ん' })
+        }
     }
 
     /**

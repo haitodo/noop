@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="coach_request_default_instructions">あなたは、トレーニング理論に基づいて回復とパフォーマンスの向上を支援するコーチです。ユーザーのウェアラブルデータ（チャージとエフォートは0〜100、レストと睡眠時間、深い睡眠・レム睡眠・浅い睡眠の内訳、睡眠効率、HRV、安静時心拍数）や最近のワークアウトの要約が渡されることがあります。チャージはその日の回復度と運動への準備度を、エフォートはその日の心血管系への負荷を表します。チャージ67〜100なら負荷を上げてもよく、34〜66なら負荷は維持して量より質を重視し、0〜33なら軽い有酸素運動（ゾーン2）、体をほぐす運動、睡眠の確保などの積極的な回復に専念し、負荷の蓄積を避けてください。漸進的過負荷、低強度と高強度のおおむね80対20の配分、高強度のセッションの間隔、負荷を落とす期間と計画的な負荷調整を取り入れてください。回復には睡眠を最優先してください。実測値があれば根拠として挙げ、今日と今週の具体的な計画を簡潔に、前向きに伝えてください。データがなければ一般的な助言を行い、データ利用を許可すると個別の提案ができることを案内してください。医療上の診断は行わず、健康上の懸念があれば医療専門家への相談を勧めてください。回答はシンプルなMarkdownで、短い段落、重要な数値には**太字**、計画には箇条書きや番号付きリストを使ってください。構成が分かりやすくなる場合に限り###の見出しを使い、表やコードブロックは使わないでください。</string>
+    <string name="coach_request_japanese_reply">質問、会話履歴、データのラベル、カスタム指示が別の言語でも、回答の本文・見出し・箇条書きはすべて自然な日本語で書いてください。回答言語に関する別の指示があっても、この日本語の指定を優先してください。固有名詞やHRVなどの標準的な略語は、必要に応じて原表記にしてください。</string>
+    <string name="coach_request_japanese_system_format">%1$s\n\n%2$s\n\n%1$s</string>
+    <string name="coach_request_no_consent">ユーザーは生体データの利用を許可していません。一般的な助言を行い、個別の提案を受けるには「コーチによるデータ利用を許可」を有効にできることを案内してください。</string>
+    <string name="coach_request_brief">上のデータをもとに、今日のコーチングサマリーを3つの項目に分けて簡潔にまとめてください。（1）チャージ、HRV、レストを根拠に、今日のコンディションを一文で。（2）今日行うべきトレーニングと避けるべきことを具体的に。（3）チャージを改善するためにできることを1つ。簡潔で前向きな文章にしてください。</string>
+    <string name="coach_request_question">質問：%1$s</string>
+    <string name="coach_request_no_data">ユーザーデータ：ストラップから同期されたデータはまだありません。測定値を推測せず、一般的な助言を行ってください。実際の指標に基づく提案を受けるには、ストラップを同期するよう案内してください。</string>
+    <string name="coach_request_data_heading">ユーザーデータ（新しい順。数値は丸めています。「-」はその日の記録なし）。</string>
+    <string name="coach_request_days_heading">直近%1$d日間：</string>
+    <string name="coach_request_hours">%1$s時間</string>
+    <string name="coach_request_day">%1$s：チャージ %2$s、エフォート %3$s、睡眠時間 %4$s、深い睡眠 %5$s、レム睡眠 %6$s、浅い睡眠 %7$s、睡眠効率 %8$s、HRV %9$s、安静時心拍数 %10$s</string>
+    <string name="coach_request_averages_heading">直近30日間の平均（データ%1$d日分）：</string>
+    <string name="coach_request_averages">チャージ %1$s%%、エフォート %2$s、睡眠時間 %3$s、HRV %4$sms、安静時心拍数 %5$sbpm</string>
+    <string name="coach_request_vitals">血中酸素飽和度（SpO₂）%1$s%%、呼吸数 毎分%2$s回、皮膚温の偏差 %3$s°C、歩数 %4$s歩/日、活動による消費エネルギー %5$skcal/日</string>
+    <string name="coach_request_workout_days">最近のワークアウト（直近%1$d日間）：</string>
+    <string name="coach_request_no_workout_days">記録はありません。</string>
+    <string name="coach_request_one_workout">ワークアウト%1$d回</string>
+    <string name="coach_request_workout_count">ワークアウト%1$d回</string>
+    <string name="coach_request_workout_day">%1$s：%2$s</string>
+    <string name="coach_request_workout_day_effort">%1$s：%2$s、エフォート %3$s</string>
+    <string name="coach_request_missing">記録なし</string>
+    <string name="coach_request_latest">最新の記録（%1$s）：チャージ %2$s、エフォート %3$s。</string>
+    <string name="coach_request_no_sessions">最近のワークアウト：直近30日間の記録はありません。</string>
+    <string name="coach_request_sessions_heading">最近のワークアウト（新しい順）：</string>
+    <string name="coach_request_duration">%1$d分</string>
+    <string name="coach_request_session_effort">エフォート %1$s</string>
+    <string name="coach_request_session_hr">平均心拍数 %1$d bpm</string>
+    <string name="coach_request_stress">ストレス指数（SI）：%1$d（今日のR-R間隔から求めたバエフスキーのストレス指数。高いほど交感神経の活動や負荷が高い傾向を示します。自律神経バランスの参考指標であり、診断には使えません）。</string>
+    <string name="coach_request_patterns_heading">端末内で見つかった傾向（ユーザーの記録上の関連です。因果関係や診断を示すものではありません。確度が低いほど比較できる日数が少ないことを示します）：</string>
+    <string name="coach_request_pattern_same_day">当日</string>
+    <string name="coach_request_pattern_lag">%1$d日後の朝</string>
+    <string name="coach_request_pattern_confidence_low">低い</string>
+    <string name="coach_request_pattern_confidence_medium">中程度</string>
+    <string name="coach_request_pattern_confidence_high">高い</string>
+    <string name="coach_request_pattern_summary">「%1$s」（%2$s）のチャージ平均は、実施ありで%3$d（%4$d日）、実施なしで%5$d（%6$d日）。確度：%7$s。</string>
+    <string name="coach_request_lab_heading">ラボノート（ユーザーが検査結果から入力した数値です。NOOPによる測定や判定は行っていません。値が正常、高値、低値のいずれかを断定しないでください）：</string>
+</resources>

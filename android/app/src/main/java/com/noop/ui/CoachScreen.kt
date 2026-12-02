@@ -427,7 +427,7 @@ private fun CoachChat(vm: CoachViewModel, onOpenSettings: () -> Unit) {
                         uiString(R.string.l10n_coach_screen_ask_anything_about_your_recent_recovery_e6c287ca),
                         style = NoopType.subhead, color = Palette.textSecondary,
                     )
-                    SuggestedPrompts(prompts = suggestions, onPick = { input = it })
+                    SuggestedPrompts(prompts = suggestions.map(CoachPrompts::resource), onPick = { input = it })
                 }
             }
         } else {
@@ -436,7 +436,7 @@ private fun CoachChat(vm: CoachViewModel, onOpenSettings: () -> Unit) {
                 if (sending) ThinkingBubble()
                 // K7: follow-up suggestion chips after each assistant reply (when not mid-send).
                 if (!sending && messages.isNotEmpty() && messages.last().role == "assistant") {
-                    SuggestedPrompts(prompts = vm.followUpSuggestions, onPick = { input = it })
+                    SuggestedPrompts(prompts = CoachPrompts.followUp, onPick = { input = it })
                 }
             }
         }
@@ -662,20 +662,13 @@ private fun ThinkingBubble() {
 
 // MARK: - Suggested prompts
 
-/**
- * #1862: shared with the Today Coach launcher sheet — see [CoachPrompts].
- *
- * Two hardcoded lists would have drifted the moment either was edited, and the launcher's whole purpose
- * is to be a shortcut INTO this screen rather than a second, subtly different Coach.
- */
-internal val SUGGESTED_PROMPTS: List<String> get() = CoachPrompts.SUGGESTIONS
-
 @Composable
-private fun SuggestedPrompts(prompts: List<String>, onPick: (String) -> Unit) {
+private fun SuggestedPrompts(prompts: List<Int>, onPick: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Overline(stringResource(R.string.ja_ext_g08_coach_try_asking))
         // Simple wrapped column of chips (one per row keeps long prompts readable).
-        prompts.forEach { prompt ->
+        prompts.forEach { id ->
+            val prompt = stringResource(id)
             val shape = RoundedCornerShape(50)
             val chipInteraction = remember { MutableInteractionSource() }
             Text(

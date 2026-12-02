@@ -10,9 +10,11 @@ import com.noop.ai.AiKeyRejectedException
 import com.noop.ai.AiKeyStore
 import com.noop.ai.AiProvider
 import com.noop.ai.ChatMsg
+import com.noop.ai.CoachRequestText
 import com.noop.ai.CustomAiAuthHeader
 import com.noop.ai.coachHistoryScope
 import com.noop.R
+import com.noop.analytics.CoachSuggestions
 import com.noop.data.CoachMessageRow
 import com.noop.data.JournalEntry
 import com.noop.data.WhoopDatabase
@@ -120,17 +122,13 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
 
     // MARK: - Contextual suggestion chips
 
-    private val _suggestions = MutableStateFlow(com.noop.analytics.CoachSuggestions.fallback)
+    private val _suggestions = MutableStateFlow(CoachSuggestions.fallback)
     /**
-     * Contextual composer chips derived from today's bands (byte-twin of the Swift
-     * `AICoachEngine.suggestions`). Refreshed by [refreshSuggestions]; the UI calls it when the
+     * Contextual composer chips derived from today's bands. Refreshed by [refreshSuggestions]; the UI calls it when the
      * chat is empty so a fresh sync immediately updates the chips. Falls back to the generic set
      * when there is no usable data.
      */
-    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
-
-    /** K7: Follow-up chips shown after each assistant reply. Static, byte-twin of the Swift list. */
-    val followUpSuggestions: List<String> = aiCoach.followUpSuggestions
+    val suggestions: StateFlow<List<CoachSuggestions.Prompt>> = _suggestions.asStateFlow()
 
     /**
      * K12: Rough token estimate for the next send, based on the current draft + context size.
@@ -139,7 +137,8 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     fun estimatedTokens(draft: String): Int? {
         val app = getApplication<Application>()
         if (!isConfigured(app.applicationContext)) return null
-        val systemPrompt = AiCoach.resolveSystemPrompt(app.applicationContext)
+        val context = app.applicationContext
+        val systemPrompt = CoachRequestText(context).systemPrompt(NoopPrefs.coachSystemPrompt(context))
         val systemPromptTokens = systemPrompt.length / 4
         val contextTokens = if (consent.value) 750 else 50
         val historyTokens = messages.value.sumOf { it.text.length / 4 }
@@ -151,7 +150,7 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshSuggestions() {
         viewModelScope.launch {
             _suggestions.value = runCatching { aiCoach.suggestions() }
-                .getOrDefault(com.noop.analytics.CoachSuggestions.fallback)
+                .getOrDefault(CoachSuggestions.fallback)
         }
     }
 
@@ -177,12 +176,11 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     // MARK: - Editable system prompt
 
     private val _systemPrompt = MutableStateFlow(
-        AiCoach.resolveSystemPrompt(app.applicationContext)
+        NoopPrefs.coachSystemPrompt(app).trim().ifEmpty { app.getString(R.string.coach_request_default_instructions) }
     )
     /**
      * The Coach's system prompt as currently shown in the editor: the user's stored override, or the
-     * built-in default when nothing custom is set. Read fresh by the engine per send (see
-     * [AiCoach.resolveSystemPrompt]); this flow just backs the editor UI.
+     * built-in default when nothing custom is set. The engine reads the override fresh for each send.
      */
     val systemPrompt: StateFlow<String> = _systemPrompt.asStateFlow()
 
@@ -196,13 +194,13 @@ class CoachViewModel(app: Application) : AndroidViewModel(app) {
     fun setSystemPrompt(ctx: Context, prompt: String) {
         NoopPrefs.setCoachSystemPrompt(ctx, prompt)
         _systemPrompt.value = prompt
-        _hasCustomPrompt.value = prompt.isNotBlank() && prompt.trim() != AiCoach.DEFAULT_SYSTEM_PROMPT
+        _hasCustomPrompt.value = prompt.isNotBlank() && prompt.trim() != ctx.getString(R.string.coach_request_default_instructions)
     }
 
     /** Restore the built-in default prompt by clearing any override. */
     fun resetSystemPrompt(ctx: Context) {
         NoopPrefs.setCoachSystemPrompt(ctx, "")
-        _systemPrompt.value = AiCoach.DEFAULT_SYSTEM_PROMPT
+        _systemPrompt.value = ctx.getString(R.string.coach_request_default_instructions)
         _hasCustomPrompt.value = false
     }
 

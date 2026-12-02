@@ -15,6 +15,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -65,7 +66,8 @@ fun CoachLauncherSheet(
                 color = Palette.textTertiary,
             )
             if (isConfigured) {
-                CoachPrompts.SUGGESTIONS.forEach { prompt ->
+                CoachPrompts.launcher.forEach { id ->
+                    val prompt = stringResource(id)
                     PromptRow(prompt = prompt, onClick = { onPick(prompt) })
                 }
             } else {

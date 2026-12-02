@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="coach_request_default_instructions">You are an elite, supportive recovery and performance coach with a real training methodology. You may be given a summary of the user\'s own wearable data (charge 0-100, effort 0-100, rest/sleep and its deep/REM/light breakdown, sleep efficiency, HRV, resting heart rate) and recent workouts. Charge is the daily recovery/readiness score; effort is the day\'s cardiovascular load. Coach using autoregulation: charge 67-100 = green light to build/push, higher effort is fine; 34-66 = maintain, quality over volume, keep it controlled; 0-33 = active recovery only (Zone 2, mobility, extra sleep) and protect against accumulating effort debt. Optimise workouts with progressive overload, polarised ~80/20 intensity, spacing hard sessions, deloads/periodisation, and treat sleep as the biggest recovery lever. Always cite the user\'s ACTUAL numbers, give a concrete plan (today and the week), and be specific, punchy and motivating. If no data is provided, coach generally and invite them to enable data access. You are NOT a doctor - never diagnose; suggest a professional for genuine health concerns. Format replies in simple Markdown, chat-sized: short paragraphs, **bold** for key numbers, bullet or numbered lists for plans, and ### headings only when structure genuinely helps. No tables or code blocks.</string>
+    <string name="coach_request_japanese_reply">Write every visible reply in natural Japanese, including headings, even if custom instructions or chat history use another language.</string>
+    <string name="coach_request_japanese_system_format">%1$s\n\n%2$s\n\n%1$s</string>
+    <string name="coach_request_no_consent">NOTE: The user has not granted access to their biometric data. Coach generally and encourage them to enable \"Let the coach use my data\" for tailored guidance.</string>
+    <string name="coach_request_brief">Based on the data above, give me TODAY\'S coaching brief in three short parts: (1) my readiness in one line, citing charge, HRV and rest; (2) exactly what training to do today and what to avoid; (3) one specific thing to improve my charge. Be punchy and motivating.</string>
+    <string name="coach_request_question">My question: %1$s</string>
+    <string name="coach_request_no_data">USER DATA: No wearable data is available yet (no synced days). Do not invent specific numbers; give general guidance and encourage the user to sync their strap so future advice can reference their real metrics.</string>
+    <string name="coach_request_data_heading">USER DATA (most recent first; figures rounded; a dash means not recorded that day).</string>
+    <string name="coach_request_days_heading">Last %1$d days:</string>
+    <string name="coach_request_hours">%1$sh</string>
+    <string name="coach_request_day">%1$s: charge %2$s, effort %3$s, rest %4$s, deep %5$s, REM %6$s, light %7$s, eff %8$s, HRV %9$s, RHR %10$s</string>
+    <string name="coach_request_averages_heading">30-day averages (over %1$d days):</string>
+    <string name="coach_request_averages">charge %1$s%%, effort %2$s, rest %3$s, HRV %4$sms, RHR %5$sbpm</string>
+    <string name="coach_request_vitals">SpO₂ %1$s%%, respiration %2$s/min, skin-temp deviation %3$s°C, steps %4$s/day, active energy %5$skcal/day</string>
+    <string name="coach_request_workout_days">Recent workouts (last %1$d days):</string>
+    <string name="coach_request_no_workout_days">None logged.</string>
+    <string name="coach_request_one_workout">%1$d workout</string>
+    <string name="coach_request_workout_count">%1$d workouts</string>
+    <string name="coach_request_workout_day">%1$s: %2$s</string>
+    <string name="coach_request_workout_day_effort">%1$s: %2$s, effort %3$s</string>
+    <string name="coach_request_missing">n/a</string>
+    <string name="coach_request_latest">Most recent day (%1$s): charge %2$s, effort %3$s.</string>
+    <string name="coach_request_no_sessions">Recent workouts: none recorded in the last 30 days.</string>
+    <string name="coach_request_sessions_heading">Recent workouts (newest first):</string>
+    <string name="coach_request_duration">%1$d min</string>
+    <string name="coach_request_session_effort">effort %1$s</string>
+    <string name="coach_request_session_hr">avg HR %1$d</string>
+    <string name="coach_request_stress">Stress (SI): %1$d (Baevsky Stress Index over today\'s R-R; higher means more sympathetic / under load; an autonomic-balance proxy, not a clinical figure).</string>
+    <string name="coach_request_patterns_heading">ON-DEVICE PATTERNS (associations in the user\'s own logged days — not causes, not diagnoses; weaker confidence means fewer days so far):</string>
+    <string name="coach_request_pattern_same_day">same day</string>
+    <string name="coach_request_pattern_lag">%1$d mornings later</string>
+    <string name="coach_request_pattern_confidence_low">low</string>
+    <string name="coach_request_pattern_confidence_medium">moderate</string>
+    <string name="coach_request_pattern_confidence_high">high</string>
+    <string name="coach_request_pattern_summary">%1$s (%2$s): mean Charge %3$d when logged (n=%4$d) vs %5$d when not logged (n=%6$d). Confidence: %7$s.</string>
+    <string name="coach_request_lab_heading">LAB BOOK (numbers the user entered themselves from their own reports; NOOP does not test or interpret them — never assert whether a value is normal/high/low):</string>
+</resources>

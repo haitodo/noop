@@ -4,25 +4,28 @@ import com.noop.data.DailyMetric
 
 // CoachSuggestions.kt — contextual coaching prompt chips derived from the user's own bands.
 //
-// Pure + deterministic so it is unit-testable without a strap, network, or device, and so the
-// output is byte-identical to the Swift twin `StrandAnalytics.CoachSuggestions` (the cross-platform
-// parity contract: the same inputs produce the same chip strings on both platforms). Reads only
-// DailyMetric fields that already live on-device; no new egress, no telemetry.
+// The same inputs select the same questions as the Swift twin. Android resolves the prompts
+// against its own string resources.
 
 object CoachSuggestions {
 
-    /** The stable generic set used when there is no usable data for today. Byte-identical to the
-     *  Swift `fallback` list. */
-    val fallback: List<String> = listOf(
-        "How's my recovery trending this week?",
-        "What should today's training look like?",
-        "Analyse my sleep",
-        "Why am I run down?",
+    enum class Prompt {
+        RECOVERY_TREND, TODAY_TRAINING, ANALYSE_SLEEP, RUN_DOWN,
+        ACTIVE_RECOVERY, QUALITY_SESSION, PUSH_TODAY,
+        HRV_DOWN, POOR_SLEEP, HIGH_EFFORT,
+    }
+
+    /** The stable generic set used when there is no usable data for today. */
+    val fallback: List<Prompt> = listOf(
+        Prompt.RECOVERY_TREND,
+        Prompt.TODAY_TRAINING,
+        Prompt.ANALYSE_SLEEP,
+        Prompt.RUN_DOWN,
     )
 
     /** A stable generic prompt always appended as the last chip so there is a consistent entry point
      *  even when the contextual chips already cover the user's situation. */
-    private const val stableGeneric = "Analyse my sleep"
+    private val stableGeneric = Prompt.ANALYSE_SLEEP
 
     // Charge band cutoffs (mirror the autoregulation bands in the coach system prompt).
     private const val CHARGE_RED_CUTOFF = 34.0
@@ -41,11 +44,8 @@ object CoachSuggestions {
     /**
      * Build 2–4 contextual prompt chips from today's bands, falling back to [fallback] when there is
      * no usable data. [recent] is oldest→newest and is used for the trailing-30-day HRV baseline.
-     *
-     * Byte-twin of `StrandAnalytics.CoachSuggestions.suggestions(for:recent:)`. If you change a chip
-     * string here, change it in the Swift twin in the same PR.
      */
-    fun suggestions(today: DailyMetric?, recent: List<DailyMetric>): List<String> {
+    fun suggestions(today: DailyMetric?, recent: List<DailyMetric>): List<Prompt> {
         if (today == null) return fallback
         val charge = today.recovery
         val hrv = today.avgHrv
@@ -54,14 +54,14 @@ object CoachSuggestions {
         // No usable signal at all → generic fallback.
         if (charge == null && hrv == null && sleep == null && strain == null) return fallback
 
-        val chips = mutableListOf<String>()
+        val chips = mutableListOf<Prompt>()
 
         // 1. Charge band → one readiness prescription chip.
         if (charge != null) {
             chips += when {
-                charge < CHARGE_RED_CUTOFF -> "Active recovery only today — what should I do?"
-                charge < CHARGE_GREEN_CUTOFF -> "Quality over volume today — plan my session"
-                else -> "Green light — how hard can I push today?"
+                charge < CHARGE_RED_CUTOFF -> Prompt.ACTIVE_RECOVERY
+                charge < CHARGE_GREEN_CUTOFF -> Prompt.QUALITY_SESSION
+                else -> Prompt.PUSH_TODAY
             }
         }
 
@@ -69,18 +69,18 @@ object CoachSuggestions {
         if (hrv != null) {
             val baseline = hrvBaseline(recent, excluding = today.day)
             if (baseline != null && baseline > 0 && hrv < HRV_DOWN_RATIO * baseline) {
-                chips += "Why is my HRV trending down?"
+                chips += Prompt.HRV_DOWN
             }
         }
 
         // 3. Poor sleep (< 6h).
         if (sleep != null && sleep < POOR_SLEEP_MIN) {
-            chips += "I slept poorly — how do I recover today?"
+                chips += Prompt.POOR_SLEEP
         }
 
         // 4. Already a high-strain day.
         if (strain != null && strain >= StrainScorer.effortValueFromWhoopStrain(HIGH_STRAIN)) {
-            chips += "Have I done enough today, or push more?"
+                chips += Prompt.HIGH_EFFORT
         }
 
         // Signals present but none of the band conditions fired → generic fallback (avoids a lone

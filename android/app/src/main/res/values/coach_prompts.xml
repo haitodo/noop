@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="coach_prompt_recovery_trend">How\'s my recovery trending this week?</string>
+    <string name="coach_prompt_today_training">What should today\'s training look like?</string>
+    <string name="coach_prompt_analyse_sleep">Analyse my sleep</string>
+    <string name="coach_prompt_run_down">Why am I run down?</string>
+    <string name="coach_prompt_active_recovery">Active recovery only today — what should I do?</string>
+    <string name="coach_prompt_quality_session">Quality over volume today — plan my session</string>
+    <string name="coach_prompt_push_today">Green light — how hard can I push today?</string>
+    <string name="coach_prompt_hrv_down">Why is my HRV trending down?</string>
+    <string name="coach_prompt_poor_sleep">I slept poorly — how do I recover today?</string>
+    <string name="coach_prompt_high_effort">Have I done enough today, or push more?</string>
+    <string name="coach_prompt_train_or_rest">Should I train hard or take it easy today?</string>
+    <string name="coach_prompt_low_hrv">Why might my HRV be low lately?</string>
+    <string name="coach_prompt_improve_sleep">How can I improve my sleep?</string>
+    <string name="coach_prompt_more">Tell me more about that</string>
+    <string name="coach_prompt_next">What should I do next?</string>
+    <string name="coach_prompt_compare_week">How does today compare to this week?</string>
+    <string name="coach_prompt_action_plan">Give me a specific action plan</string>
+</resources>

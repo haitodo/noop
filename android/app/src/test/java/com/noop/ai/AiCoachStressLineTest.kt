@@ -29,7 +29,7 @@ class AiCoachStressLineTest {
 
     @Test
     fun summaryFormatsOneRoundedNumberWithNoRawEgress() {
-        val line = AiCoach.stressIndexSummary(223.82920110192836)
+        val line = AiCoach.stressIndexSummary(223.82920110192836, englishCoachText)
         assertTrue("rounds + labels: $line", line.startsWith("Stress (SI): 224 "))
         assertTrue(line.contains("Baevsky Stress Index"))
         // A single derived number only — no raw R-R reading leaks into the summary.
@@ -38,10 +38,17 @@ class AiCoachStressLineTest {
     }
 
     @Test
+    fun japaneseSummaryUsesTheSameRoundedIndex() {
+        val line = AiCoach.stressIndexSummary(223.82920110192836, japaneseCoachText)
+        assertTrue(line.startsWith("ストレス指数（SI）：224"))
+        assertTrue(line.contains("バエフスキーのストレス指数"))
+    }
+
+    @Test
     fun lineMatchesStressScreenComputation() {
         val si = StressIndex.stressIndex(rr(goldenMs))
         assertNotNull(si)
-        val line = AiCoach.stressIndexLine(rr(goldenMs))
+        val line = AiCoach.stressIndexLine(rr(goldenMs), englishCoachText)
         assertNotNull(line)
         assertTrue(line!!.startsWith("Stress (SI): ${Math.round(si!!)} "))
     }
@@ -51,6 +58,6 @@ class AiCoachStressLineTest {
         // Below StressIndex.MIN_BEATS → no SI → no line (never a fabricated number).
         val tooFew = rr(List(StressIndex.MIN_BEATS - 1) { 800 })
         assertNull(StressIndex.stressIndex(tooFew))
-        assertNull(AiCoach.stressIndexLine(tooFew))
+        assertNull(AiCoach.stressIndexLine(tooFew, englishCoachText))
     }
 }

@@ -56,6 +56,7 @@ class AiCoachWorkoutBlockTest {
         val out = coach().formatWorkoutsBlock(
             listOf(row("2026-09-08", "Running", 2_520.0, 12.43, 148, 511.6, 8_200.0)),
             UnitSystem.METRIC,
+            englishCoachText,
         )
         assertEquals(
             "Recent workouts (newest first):\n" +
@@ -70,6 +71,7 @@ class AiCoachWorkoutBlockTest {
         val out = coach().formatWorkoutsBlock(
             listOf(row("2026-09-08", "Strength Training", durationS = 3_600.0)),
             UnitSystem.METRIC,
+            englishCoachText,
         )
         assertEquals(
             "Recent workouts (newest first):\n  2026-09-08 Strength Training, 60 min",
@@ -78,11 +80,24 @@ class AiCoachWorkoutBlockTest {
         assertFalse("a gap must not be spelled", out.contains("-,") || out.contains("null"))
     }
 
+    @Test fun japaneseSessionLabelsKeepTheRecordedActivityNameAndValues() {
+        val out = coach().formatWorkoutsBlock(
+            listOf(row("2026-09-08", "Trail Running", 2_520.0, 12.43, 148, 511.6, 8_200.0)),
+            UnitSystem.METRIC,
+            japaneseCoachText,
+        )
+        assertEquals(
+            "最近のワークアウト（新しい順）：\n" +
+                "  2026-09-08 Trail Running, 42分, エフォート 12.4, 平均心拍数 148 bpm, 512 kcal, 8.2 km",
+            out,
+        )
+    }
+
     @Test fun distanceFollowsTheWearersChosenUnits() {
         val metric = coach().formatWorkoutsBlock(
-            listOf(row("2026-09-08", "Running", distanceM = 5_000.0)), UnitSystem.METRIC)
+            listOf(row("2026-09-08", "Running", distanceM = 5_000.0)), UnitSystem.METRIC, englishCoachText)
         val imperial = coach().formatWorkoutsBlock(
-            listOf(row("2026-09-08", "Running", distanceM = 5_000.0)), UnitSystem.IMPERIAL)
+            listOf(row("2026-09-08", "Running", distanceM = 5_000.0)), UnitSystem.IMPERIAL, englishCoachText)
         assertTrue(metric, metric.contains("5 km") || metric.contains("5.0 km"))
         assertTrue(imperial, imperial.contains("mi"))
         assertFalse("imperial must not leak kilometres", imperial.contains(" km"))
@@ -90,7 +105,7 @@ class AiCoachWorkoutBlockTest {
 
     @Test fun theLimitCapsWhatRidesInThePrompt() {
         val rows = (1..10).map { row("2026-09-0${(it % 9) + 1}", "Running", durationS = 600.0) }
-        val out = coach().formatWorkoutsBlock(rows, UnitSystem.METRIC, limit = 6)
+        val out = coach().formatWorkoutsBlock(rows, UnitSystem.METRIC, englishCoachText, limit = 6)
         assertEquals("header plus six sessions", 7, out.lines().size)
     }
 
@@ -99,7 +114,7 @@ class AiCoachWorkoutBlockTest {
         // which is a different claim from "none recorded".
         assertEquals(
             "Recent workouts: none recorded in the last 30 days.",
-            coach().formatWorkoutsBlock(emptyList(), UnitSystem.METRIC),
+            coach().formatWorkoutsBlock(emptyList(), UnitSystem.METRIC, englishCoachText),
         )
     }
 
@@ -113,6 +128,7 @@ class AiCoachWorkoutBlockTest {
             val out = coach().formatWorkoutsBlock(
                 listOf(row("2026-09-08", "Running", strain = 12.43, distanceM = 8_200.0)),
                 UnitSystem.METRIC,
+                englishCoachText,
             )
             assertTrue(out, out.contains("effort 12.4"))
             assertTrue(out, out.contains("8.2 km"))
@@ -126,6 +142,7 @@ class AiCoachWorkoutBlockTest {
         val out = coach().formatWorkoutsBlock(
             listOf(row("2026-09-08", "Cycling", durationS = 2_550.0, kcal = 511.5)),
             UnitSystem.METRIC,
+            englishCoachText,
         )
         assertTrue(out, out.contains("43 min"))
         assertTrue(out, out.contains("512 kcal"))

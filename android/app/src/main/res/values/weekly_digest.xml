@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="weekly_balance_overreaching">Your Effort outpaced your Charge this week: you leaned into the red. Watch for a recovery dip.</string>
+    <string name="weekly_balance_balanced">Effort and Charge tracked together this week: a sustainable load.</string>
+    <string name="weekly_balance_underloaded">You carried more Charge than you spent this week: there’s room to push if you want it.</string>
+    <string name="weekly_balance_insufficient">Not enough Effort and Charge days this week to read your balance.</string>
+    <string name="weekly_steady">A steady week: no metric moved meaningfully from last week.</string>
+    <string name="weekly_steady_rest">A steady week: Rest held even (±%1$s pts) and nothing moved much.</string>
+    <string name="weekly_points">pts</string>
+    <string name="weekly_value_with_unit">%1$s %2$s</string>
+    <string name="weekly_mover_charge">Charge</string>
+    <string name="weekly_mover_effort">Effort</string>
+    <string name="weekly_mover_rest">Rest</string>
+    <string name="weekly_mover_rhr">Resting HR</string>
+    <string name="weekly_mover_hrv">HRV</string>
+    <string name="weekly_mover_up">up %1$s</string>
+    <string name="weekly_mover_down">down %1$s</string>
+    <string name="weekly_mover_flat">flat %1$s</string>
+    <string name="weekly_mover_neutral">%1$s is %2$s week over week (avg %3$d vs %4$d).</string>
+    <string name="weekly_mover_good">%1$s is %2$s week over week (avg %3$d vs %4$d), a good sign.</string>
+    <string name="weekly_mover_caution">%1$s is %2$s week over week (avg %3$d vs %4$d), worth a look.</string>
+    <plurals name="weekly_sparse_current">
+        <item quantity="one">Only %1$d day into this week so far, too early to call a week-over-week trend yet.</item>
+        <item quantity="other">Only %1$d days into this week so far, too early to call a week-over-week trend yet.</item>
+    </plurals>
+    <plurals name="weekly_sparse_previous">
+        <item quantity="one">Last week only had %1$d day of data, so week-over-week changes are rough, not a trend.</item>
+        <item quantity="other">Last week only had %1$d days of data, so week-over-week changes are rough, not a trend.</item>
+    </plurals>
+</resources>

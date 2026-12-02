@@ -1,6 +1,7 @@
 package com.noop.ai
 
 import android.content.Context
+import com.noop.R
 import com.noop.analytics.CoachSuggestions
 import com.noop.analytics.EffectRanker
 import com.noop.analytics.LabMarkerCategory
@@ -121,38 +122,12 @@ class AiCoach internal constructor(
             history, coachHistoryScope(provider, customBaseUrl, consent, includeSignals),
         )
 
-        // Include the user's data ONLY with explicit consent; otherwise a note, never their numbers.
-        val groundedFull = if (consent) {
-            // Merged read, NOT raw days(): a live-strap user's scores live under "my-whoop-noop"
-            // and a raw read misses them, the coach then claimed it had no data. (#124)
-            val days = runCatching { repo.daysMerged(activeStrapId()) }.getOrDefault(emptyList())
-            // Derived stress: a single Baevsky Stress Index summary line over TODAY's R-R, read the
-            // same way StressScreen does (repo.rrIntervals over the local day) and gated UNDER this same
-            // `consent` block as the HRV/RHR summary, a derived number, never raw R-R egress. Absent
-            // when there aren't enough clean beats yet. Best-effort; never blocks the send.
-            val stress = runCatching { stressLineToday() }.getOrNull()
-            // v5: a SECOND opt-in (on top of `consent`) may append a SUMMARY-ONLY line of the user's
-            // strongest on-device patterns + Lab Book markers. Summary text only, no raw rows, no
-            // per-day series, so the anonymity / no-raw-egress posture holds. Best-effort; never blocks.
-            val signals = if (includeSignals) runCatching { buildSignalsContext() }.getOrNull() else null
-            // #2033: per-session workout detail, so the coach can tell a run from a lift. Best-effort
-            // like the blocks around it; a read that throws leaves the day table standing rather than
-            // failing the send. Matches where Swift appends it in `buildFullContext`.
-            val workouts = runCatching { recentWorkoutsBlock(ctx) }.getOrNull()
-            val full = buildString {
-                append(buildContext(days))
-                if (!workouts.isNullOrBlank()) append("\n\n").append(workouts)
-                if (!stress.isNullOrBlank()) append("\n\n").append(stress)
-                if (!signals.isNullOrBlank()) append("\n\n").append(signals)
-            }
-            injectContext(requestHistory, full)
-        } else {
-            injectContext(requestHistory, NO_CONSENT_NOTE)
-        }
+        val text = CoachRequestText(ctx)
+        val groundedFull = groundHistory(ctx, requestHistory, consent, includeSignals, text)
 
         // Resolve the system prompt fresh (user override or the built-in default) so an edit in the
         // Coach settings takes effect on this very send.
-        val systemPrompt = resolveSystemPrompt(ctx)
+        val systemPrompt = text.systemPrompt(NoopPrefs.coachSystemPrompt(ctx))
 
         // Slide a window over a long conversation so the history can't crowd out the reply on a
         // small local context window (e.g. Ollama's 2048-token default). The first user turn carries
@@ -219,26 +194,9 @@ class AiCoach internal constructor(
             history, coachHistoryScope(provider, customBaseUrl, consent, includeSignals),
         )
 
-        val groundedFull = if (consent) {
-            val days = runCatching { repo.daysMerged(activeStrapId()) }.getOrDefault(emptyList())
-            val stress = runCatching { stressLineToday() }.getOrNull()
-            val signals = if (includeSignals) runCatching { buildSignalsContext() }.getOrNull() else null
-            // #2033: per-session workout detail, so the coach can tell a run from a lift. Best-effort
-            // like the blocks around it; a read that throws leaves the day table standing rather than
-            // failing the send. Matches where Swift appends it in `buildFullContext`.
-            val workouts = runCatching { recentWorkoutsBlock(ctx) }.getOrNull()
-            val full = buildString {
-                append(buildContext(days))
-                if (!workouts.isNullOrBlank()) append("\n\n").append(workouts)
-                if (!stress.isNullOrBlank()) append("\n\n").append(stress)
-                if (!signals.isNullOrBlank()) append("\n\n").append(signals)
-            }
-            injectContext(requestHistory, full)
-        } else {
-            injectContext(requestHistory, NO_CONSENT_NOTE)
-        }
-
-        val systemPrompt = resolveSystemPrompt(ctx)
+        val text = CoachRequestText(ctx)
+        val groundedFull = groundHistory(ctx, requestHistory, consent, includeSignals, text)
+        val systemPrompt = text.systemPrompt(NoopPrefs.coachSystemPrompt(ctx))
         val grounded = trimmedHistory(groundedFull, MAX_HISTORY_TURNS)
         val groundedWithSummary = injectDroppedSummary(grounded, groundedFull)
 
@@ -260,6 +218,26 @@ class AiCoach internal constructor(
                     onDelta, customAuthHeader, authorize,
                 )
         }
+    }
+
+    private suspend fun groundHistory(
+        ctx: Context,
+        history: List<ChatMsg>,
+        consent: Boolean,
+        includeSignals: Boolean,
+        text: CoachRequestText,
+    ): List<ChatMsg> {
+        val context = if (consent) {
+            val days = runCatching { repo.daysMerged(activeStrapId()) }.getOrDefault(emptyList())
+            val stress = runCatching { stressLineToday(text) }.getOrNull()
+            val signals = if (includeSignals) runCatching { buildSignalsContext(text) }.getOrNull() else null
+            val workouts = runCatching { recentWorkoutsBlock(ctx, text) }.getOrNull()
+            listOfNotNull(buildContext(days, text), workouts, stress, signals)
+                .filter { it.isNotBlank() }.joinToString("\n\n")
+        } else {
+            text(R.string.coach_request_no_consent)
+        }
+        return injectContext(history, context, text)
     }
 
     private fun checkChatAuthorization(
@@ -293,13 +271,13 @@ class AiCoach internal constructor(
      * pure [stressIndexLine]. Returns null when there aren't enough clean beats. Summary number only;
      * the raw R-R never leaves the device.
      */
-    private suspend fun stressLineToday(): String? {
+    private suspend fun stressLineToday(text: CoachRequestText): String? {
         val nowSeconds = System.currentTimeMillis() / 1000L
         val tzOffset = java.util.TimeZone.getDefault().getOffset(nowSeconds * 1_000L) / 1_000L
         val localNow = nowSeconds + tzOffset
         val from = (localNow - Math.floorMod(localNow, 86_400L)) - tzOffset
         val rr = repo.rrIntervalsUnion(activeStrapId(), from, nowSeconds, limit = 200_000)
-        return stressIndexLine(rr)
+        return stressIndexLine(rr, text)
     }
 
     /**
@@ -378,7 +356,7 @@ class AiCoach internal constructor(
             (!AiKeyStore.readCustomConnected(ctx) || customBaseUrl.isBlank() || model.isBlank())
         ) return null
         return try {
-            val history = listOf(ChatMsg(role = "user", text = BRIEF_INSTRUCTION))
+            val history = listOf(ChatMsg(role = "user", text = ctx.getString(R.string.coach_request_brief)))
             chat(ctx, history, provider, model, consent, customBaseUrl, customAuthHeader, includeSignals)
                 .trim()
                 .ifBlank { null }
@@ -396,25 +374,14 @@ class AiCoach internal constructor(
     /**
      * Contextual suggestion chips for the composer, derived from today's bands via
      * [CoachSuggestions]. Reads only on-device `daysMerged` (the same merged read the context
-     * builder uses, so a live strap's scores under "my-whoop-noop" are not missed); pure,
-     * byte-identical to the Swift twin `AICoachEngine.suggestions`. Returns the stable generic
+     * builder uses, so a live strap's scores under "my-whoop-noop" are not missed). Returns the stable generic
      * fallback when there is no usable data. Best-effort: a repo failure yields the fallback,
      * never throws.
      */
-    suspend fun suggestions(): List<String> = withContext(Dispatchers.IO) {
+    suspend fun suggestions(): List<CoachSuggestions.Prompt> = withContext(Dispatchers.IO) {
         val days = runCatching { repo.daysMerged(activeStrapId()) }.getOrDefault(emptyList())
         CoachSuggestions.suggestions(days.lastOrNull(), days)
     }
-
-    // K7: Follow-up suggestion chips shown after each assistant reply. These are generic
-    // conversational follow-ups (not data-derived) so the user can dig deeper without typing.
-    // Byte-identical to the Swift twin's `AICoachEngine.followUpSuggestions`.
-    val followUpSuggestions: List<String> = listOf(
-        "Tell me more about that",
-        "What should I do next?",
-        "How does today compare to this week?",
-        "Give me a specific action plan",
-    )
 
     // K13: Inject the cached summary of the dropped middle into the first user turn of the
     // windowed history, so the model sees continuity instead of a gap. Best-effort: when no
@@ -446,11 +413,9 @@ class AiCoach internal constructor(
      * Kept well under ~1500 tokens. If there is no data at all, says so explicitly so the
      * model doesn't invent numbers.
      */
-    fun buildContext(days: List<DailyMetric>): String {
+    internal fun buildContext(days: List<DailyMetric>, text: CoachRequestText): String {
         if (days.isEmpty()) {
-            return "USER DATA: No wearable data is available yet (no synced days). " +
-                "Do not invent specific numbers; give general guidance and encourage the user " +
-                "to sync their strap so future advice can reference their real metrics."
+            return text(R.string.coach_request_no_data)
         }
 
         // daysMerged() returns oldest-first; take the most recent up to 30 for averages, 14 for the table.
@@ -458,14 +423,14 @@ class AiCoach internal constructor(
         val last14 = days.takeLast(14)
 
         val sb = StringBuilder()
-        sb.append("USER DATA (most recent first; figures rounded; a dash means not recorded that day).\n\n")
+        sb.append(text(R.string.coach_request_data_heading)).append("\n\n")
 
         // --- Recent daily table (newest first for readability) ---
-        sb.append("Last ${last14.size} days:\n")
+        sb.appendLine(text(R.string.coach_request_days_heading, last14.size))
         for (d in last14.reversed()) {
             val recovery = d.recovery?.let { "${it.roundToInt()}%" } ?: "-"
             val strain = d.strain?.let { fmt1(it) } ?: "-"
-            val sleepH = d.totalSleepMin?.let { fmt1(it / 60.0) + "h" } ?: "-"
+            val sleepH = d.totalSleepMin?.let { text(R.string.coach_request_hours, fmt1(it / 60.0)) } ?: "-"
             val hrv = d.avgHrv?.let { "${it.roundToInt()}ms" } ?: "-"
             val rhr = d.restingHr?.let { "${it}bpm" } ?: "-"
             // The stage breakdown and efficiency, which the coach could not see at all: a user asked why
@@ -474,49 +439,55 @@ class AiCoach internal constructor(
             // Always emitted, "-" when absent, like every other field: a night with no staging then says
             // so, rather than the schema changing shape between days and inviting the model to read a
             // missing field as a zero. Twin of the Swift `AICoach.dayLine`.
-            val deep = d.deepMin?.let { fmt1(it / 60.0) + "h" } ?: "-"
-            val rem = d.remMin?.let { fmt1(it / 60.0) + "h" } ?: "-"
-            val light = d.lightMin?.let { fmt1(it / 60.0) + "h" } ?: "-"
+            val deep = d.deepMin?.let { text(R.string.coach_request_hours, fmt1(it / 60.0)) } ?: "-"
+            val rem = d.remMin?.let { text(R.string.coach_request_hours, fmt1(it / 60.0)) } ?: "-"
+            val light = d.lightMin?.let { text(R.string.coach_request_hours, fmt1(it / 60.0)) } ?: "-"
             val eff = effPctOrDash(d.efficiency)
-            sb.append(
-                "  ${d.day}: charge $recovery, effort $strain, rest $sleepH, " +
-                    "deep $deep, REM $rem, light $light, eff $eff, HRV $hrv, RHR $rhr\n"
-            )
+            sb.append("  ").appendLine(text(R.string.coach_request_day,
+                d.day, recovery, strain, sleepH, deep, rem, light, eff, hrv, rhr))
         }
 
         // --- 30-day averages ---
-        sb.append("\n30-day averages (over ${last30.size} days):\n")
-        sb.append("  charge ${avgInt(last30) { it.recovery }}%, ")
-        sb.append("effort ${avg1(last30) { it.strain }}, ")
-        sb.append("rest ${avg1(last30) { d -> d.totalSleepMin?.div(60.0) }}h, ")
-        sb.append("HRV ${avgInt(last30) { it.avgHrv }}ms, ")
-        sb.append("RHR ${avgInt(last30) { d -> d.restingHr?.toDouble() }}bpm\n")
+        sb.appendLine().appendLine(text(R.string.coach_request_averages_heading, last30.size))
+        sb.append("  ").appendLine(text(R.string.coach_request_averages,
+            avgInt(last30) { it.recovery },
+            avg1(last30) { it.strain },
+            text(R.string.coach_request_hours, avg1(last30) { it.totalSleepMin?.div(60.0) }),
+            avgInt(last30) { it.avgHrv },
+            avgInt(last30) { it.restingHr?.toDouble() },
+        ))
         // Additional vitals when present (#124, the coach used to see only recovery/strain/sleep/HRV/RHR).
-        sb.append("  SpO₂ ${avgInt(last30) { it.spo2Pct }}%, ")
-        sb.append("respiration ${avg1(last30) { it.respRateBpm }}/min, ")
-        sb.append("skin-temp deviation ${avg1(last30) { it.skinTempDevC }}°C, ")
-        sb.append("steps ${avgInt(last30) { d -> d.steps?.toDouble() }}/day, ")
-        sb.append("active energy ${avgInt(last30) { it.activeKcalEst }}kcal/day\n")
+        sb.append("  ").appendLine(text(R.string.coach_request_vitals,
+            avgInt(last30) { it.spo2Pct },
+            avg1(last30) { it.respRateBpm },
+            avg1(last30) { it.skinTempDevC },
+            avgInt(last30) { it.steps?.toDouble() },
+            avgInt(last30) { it.activeKcalEst },
+        ))
 
         // --- Recent workouts (derived from logged exercise counts + day strain) ---
         val workoutDays = last14.filter { (it.exerciseCount ?: 0) > 0 }
-        sb.append("\nRecent workouts (last ${last14.size} days):\n")
+        sb.appendLine().appendLine(text(R.string.coach_request_workout_days, last14.size))
         if (workoutDays.isEmpty()) {
-            sb.append("  None logged.\n")
+            sb.append("  ").appendLine(text(R.string.coach_request_no_workout_days))
         } else {
             for (d in workoutDays.reversed()) {
                 val n = d.exerciseCount ?: 0
-                val label = if (n == 1) "1 workout" else "$n workouts"
-                val strain = d.strain?.let { ", effort ${fmt1(it)}" } ?: ""
-                sb.append("  ${d.day}: $label$strain\n")
+                val countRes = if (n == 1) R.string.coach_request_one_workout else R.string.coach_request_workout_count
+                val count = text(countRes, n)
+                val line = d.strain?.let {
+                    text(R.string.coach_request_workout_day_effort, d.day, count, fmt1(it))
+                } ?: text(R.string.coach_request_workout_day, d.day, count)
+                sb.append("  ").appendLine(line)
             }
         }
 
         // Latest snapshot line, handy single reference for the model.
         days.lastOrNull()?.let { latest ->
-            val r = latest.recovery?.let { "${it.roundToInt()}%" } ?: "n/a"
-            val s = latest.strain?.let { fmt1(it) } ?: "n/a"
-            sb.append("\nMost recent day (${latest.day}): charge $r, effort $s.\n")
+            val missing = text(R.string.coach_request_missing)
+            val r = latest.recovery?.let { "${it.roundToInt()}%" } ?: missing
+            val s = latest.strain?.let { fmt1(it) } ?: missing
+            sb.appendLine().appendLine(text(R.string.coach_request_latest, latest.day, r, s))
         }
 
         return sb.toString().trim()
@@ -555,11 +526,11 @@ class AiCoach internal constructor(
      * what that consent covers. Aggregate counts become where and how someone exercises. That is the
      * disclosure the Apple build has always made, and the consent copy should say so plainly.
      */
-    internal suspend fun recentWorkoutsBlock(ctx: Context, limit: Int = 6): String {
+    private suspend fun recentWorkoutsBlock(ctx: Context, text: CoachRequestText): String {
         val now = System.currentTimeMillis() / 1000L
         val from = now - 30L * 86_400L
         val rows = runCatching { visibleWorkoutRows(from, now) }.getOrDefault(emptyList())
-        return formatWorkoutsBlock(rows, UnitPrefs.distanceSystem(ctx), limit)
+        return formatWorkoutsBlock(rows, UnitPrefs.distanceSystem(ctx), text)
     }
 
     /**
@@ -599,15 +570,16 @@ class AiCoach internal constructor(
     internal fun formatWorkoutsBlock(
         rows: List<WorkoutRow>,
         distanceSystem: UnitSystem,
+        text: CoachRequestText,
         limit: Int = 6,
     ): String {
-        if (rows.isEmpty()) return "Recent workouts: none recorded in the last 30 days."
-        val sb = StringBuilder("Recent workouts (newest first):")
+        if (rows.isEmpty()) return text(R.string.coach_request_no_sessions)
+        val sb = StringBuilder(text(R.string.coach_request_sessions_heading))
         for (w in rows.take(limit)) {
             val parts = mutableListOf("  ${workoutDay(w.startTs)} ${w.sport}")
-            w.durationS?.let { parts.add("${(it / 60.0).roundToInt()} min") }
-            w.strain?.let { parts.add("effort ${fmt1(it)}") }
-            w.avgHr?.let { parts.add("avg HR $it") }
+            w.durationS?.let { parts.add(text(R.string.coach_request_duration, (it / 60.0).roundToInt())) }
+            w.strain?.let { parts.add(text(R.string.coach_request_session_effort, fmt1(it))) }
+            w.avgHr?.let { parts.add(text(R.string.coach_request_session_hr, it)) }
             w.energyKcal?.let { parts.add("${it.roundToInt()} kcal") }
             w.distanceM?.let { parts.add(UnitFormatter.distanceFromMeters(it, distanceSystem)) }
             sb.append("\n").append(parts.joinToString(", "))
@@ -627,7 +599,7 @@ class AiCoach internal constructor(
      * behind the second opt-in. Deliberately compact + textual, no raw per-day series, no identifiers,      * so nothing beyond a plain English summary leaves the device. Returns null/blank when there's
      * nothing to say (the coach then just uses the standard metrics context).
      */
-    private suspend fun buildSignalsContext(): String? {
+    private suspend fun buildSignalsContext(text: CoachRequestText): String? {
         val sb = StringBuilder()
 
         // --- Strongest associations on the user's own logged days (recovery as the outcome) ---
@@ -640,10 +612,9 @@ class AiCoach internal constructor(
                 .getOrDefault(emptyList())
                 .take(3)
             if (ranked.isNotEmpty()) {
-                sb.append("ON-DEVICE PATTERNS (associations in the user's own logged days — not causes, ")
-                sb.append("not diagnoses; weaker confidence means fewer days so far):\n")
+                sb.appendLine(text(R.string.coach_request_patterns_heading))
                 for (r in ranked) {
-                    sb.append("  • ${r.behavior}: ${r.sentence()} [${r.confidence.name.lowercase()}]\n")
+                    sb.append("  • ").appendLine(text.pattern(r))
                 }
             }
         }
@@ -652,8 +623,7 @@ class AiCoach internal constructor(
         val latestByMarker = runCatching { latestLabMarkers() }.getOrDefault(emptyList())
         if (latestByMarker.isNotEmpty()) {
             if (sb.isNotEmpty()) sb.append("\n")
-            sb.append("LAB BOOK (numbers the user entered themselves from their own reports; NOOP does not ")
-            sb.append("test or interpret them — never assert whether a value is normal/high/low):\n")
+            sb.appendLine(text(R.string.coach_request_lab_heading))
             for (row in latestByMarker) {
                 val name = MarkerCatalog.definition(row.markerKey)?.displayName
                     ?: row.markerKey.replace("_", " ").replaceFirstChar { it.uppercase() }
@@ -699,12 +669,12 @@ class AiCoach internal constructor(
      * Prepend [context] to the first user message so the model is grounded in real numbers.
      * Returns a copy of [history]; the original list is not mutated.
      */
-    private fun injectContext(history: List<ChatMsg>, context: String): List<ChatMsg> {
+    private fun injectContext(history: List<ChatMsg>, context: String, text: CoachRequestText): List<ChatMsg> {
         val firstUserIdx = history.indexOfFirst { it.role == "user" }
         if (firstUserIdx < 0) return history
         return history.mapIndexed { i, m ->
             if (i == firstUserIdx) {
-                m.copy(text = "$context\n\n---\n\nMy question: ${m.text}")
+                m.copy(text = "$context\n\n---\n\n${text(R.string.coach_request_question, m.text)}")
             } else m
         }
     }
@@ -1407,69 +1377,18 @@ class AiCoach internal constructor(
         }
 
         /**
-         * The built-in coach persona. Anonymous (names no app author or model vendor) and includes the
-         * not-a-doctor guardrail. The user can OVERRIDE this from the Coach settings; the override is
-         * stored in NoopPrefs and read fresh per request via [resolveSystemPrompt].
-         */
-        const val DEFAULT_SYSTEM_PROMPT =
-            "You are an elite, supportive recovery and performance coach with a real training " +
-                "methodology. You may be given a summary of the user's own wearable data (charge " +
-                "0-100, effort 0-100, rest/sleep and its deep/REM/light breakdown, sleep " +
-                "efficiency, HRV, resting heart rate) and recent workouts. " +
-                "Charge is the daily recovery/readiness score; effort is the day's cardiovascular " +
-                "load. Coach using autoregulation: charge 67-100 = green light to build/push, " +
-                "higher effort is fine; 34-66 = maintain, quality over volume, keep it controlled; " +
-                "0-33 = active recovery only (Zone 2, mobility, extra sleep) and protect against " +
-                "accumulating effort debt. Optimise workouts with progressive overload, polarised ~80/20 " +
-                "intensity, spacing hard sessions, deloads/periodisation, and treat sleep as the " +
-                "biggest recovery lever. Always cite the user's ACTUAL numbers, give a concrete plan " +
-                "(today and the week), and be specific, punchy and motivating. If no data is " +
-                "provided, coach generally and invite them to enable data access. You are NOT a " +
-                "doctor - never diagnose; suggest a professional for genuine health concerns. " +
-                "Format replies in simple Markdown, chat-sized: short paragraphs, **bold** for key " +
-                "numbers, bullet or numbered lists for plans, and ### headings only when structure " +
-                "genuinely helps. No tables or code blocks."
-
-        /** Used in place of the metrics context when the user has not granted data access. */
-        const val NO_CONSENT_NOTE =
-            "NOTE: The user has not granted access to their biometric data. Coach generally and " +
-                "encourage them to enable \"Let the coach use my data\" for tailored guidance."
-
-        /**
-         * K5: the brief instruction shared by [generateBrief] (headless, scheduled) — byte-identical to
-         * the Swift twin's `AICoachEngine.briefInstruction` so a brief reads the same on both platforms.
-         */
-        const val BRIEF_INSTRUCTION =
-            "Based on the data above, give me TODAY'S coaching brief in three short parts: " +
-                "(1) my readiness in one line, citing charge, HRV and rest; " +
-                "(2) exactly what training to do today and what to avoid; " +
-                "(3) one specific thing to improve my charge. Be punchy and motivating."
-
-        /**
-         * The system prompt actually sent: the user's edited override from [NoopPrefs] when it is
-         * non-blank, otherwise [DEFAULT_SYSTEM_PROMPT]. Read fresh per request so an edit in the Coach
-         * settings takes effect on the very next message, with no engine rebuild. Mirrors macOS/iOS
-         * `AICoachEngine.systemPrompt`.
-         */
-        fun resolveSystemPrompt(ctx: Context): String {
-            val custom = NoopPrefs.coachSystemPrompt(ctx).trim()
-            return if (custom.isNotEmpty()) custom else DEFAULT_SYSTEM_PROMPT
-        }
-
-        /**
          * One derived stress line for the coach context: the Baevsky Stress Index over a series of R-R
          * intervals, summarised to a single number. Pure (no IO) so it is unit-testable; returns null
          * when there are too few clean beats (the histogram needs >= [StressIndex.MIN_BEATS]), so the
          * line is simply absent, never a fabricated value. Summary-only: no raw R-R leaves the device.
          */
-        fun stressIndexLine(rr: List<com.noop.data.RrInterval>): String? {
+        internal fun stressIndexLine(rr: List<com.noop.data.RrInterval>, text: CoachRequestText): String? {
             val si = StressIndex.stressIndex(rr) ?: return null
-            return stressIndexSummary(si)
+            return stressIndexSummary(si, text)
         }
 
         /** Pure formatter for the derived stress line, one labelled summary number. */
-        fun stressIndexSummary(si: Double): String =
-            "Stress (SI): ${si.roundToInt()} (Baevsky Stress Index over today's R-R; higher means more " +
-                "sympathetic / under load; an autonomic-balance proxy, not a clinical figure)."
+        internal fun stressIndexSummary(si: Double, text: CoachRequestText): String =
+            text(R.string.coach_request_stress, si.roundToInt())
     }
 }

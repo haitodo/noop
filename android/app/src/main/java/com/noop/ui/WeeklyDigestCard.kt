@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +39,7 @@ import com.noop.analytics.BalanceRead
 import com.noop.analytics.RestScorer
 import com.noop.analytics.WeeklyDigest
 import com.noop.analytics.WeeklyDigestEngine
+import com.noop.analytics.WeeklyFocalPoint
 import com.noop.analytics.WeeklyMetric
 import com.noop.analytics.WeeklyMetricSummary
 import com.noop.data.DailyMetric
@@ -53,7 +56,7 @@ import kotlin.math.roundToInt
 // tracked metric into a "yyyy-MM-dd"→value map, and feeds the pure
 // WeeklyDigestEngine to produce a Monday-anchored summary: per-metric this-week
 // mean + week-over-week delta + vs-baseline, the biggest movers, a strain-vs-recovery
-// balance read, and 1–2 plain-English focal points. No AI, no network.
+// balance read, and 1–2 focal points. No AI, no network.
 //
 // Two surfaces are exposed so navigation can wire whichever it wants:
 //   • WeeklyDigestCard  — an embeddable card (drop into Today / Trends).
@@ -62,9 +65,7 @@ import kotlin.math.roundToInt
 // (non-clinical), consistent with the app disclaimer.
 
 /**
- * The engine's Effort display factor for the user's scale (#268/#463): moverSentence's
- * "(avg X vs Y)" prints stored 0-100 Effort means, so the 0-21 toggle rescales them for
- * display only. 1.0 leaves every sentence byte-identical to the pre-toggle output.
+ * Scale the Effort averages and the absolute-change fallback in the focal summary (#268/#463).
  */
 internal fun effortDisplayFactor(scale: EffortScale): Double =
     if (scale == EffortScale.WHOOP) UnitFormatter.EFFORT_SCALE_FACTOR else 1.0
@@ -72,13 +73,11 @@ internal fun effortDisplayFactor(scale: EffortScale): Double =
 /**
  * Build the weekly digest for the week containing today's logical local day from a
  * [DailyMetric] history. Extracts each metric into a day→value map and hands it to the
- * pure engine. [effortDisplayFactor] follows the Effort display-scale toggle so the
- * engine's focal sentences quote Effort on the scale the user reads everywhere else.
+ * pure engine.
  */
 fun buildWeeklyDigest(
     days: List<DailyMetric>,
     anchorDay: String = logicalDayKeyNow(),
-    effortDisplayFactor: Double = 1.0,
 ): WeeklyDigest {
     val charge = HashMap<String, Double>()
     val effort = HashMap<String, Double>()
@@ -102,7 +101,6 @@ fun buildWeeklyDigest(
             WeeklyMetric.HRV to hrv,
         ),
         anchorDay = anchorDay,
-        effortDisplayFactor = effortDisplayFactor,
     )
 }
 
@@ -115,8 +113,7 @@ fun buildWeeklyDigest(
 @Composable
 fun WeeklyDigestCard(vm: AppViewModel, modifier: Modifier = Modifier) {
     val days by vm.recentDays.collectAsStateWithLifecycle()
-    val factor = effortDisplayFactor(UnitPrefs.effortScale(LocalContext.current))
-    val digest = buildWeeklyDigest(days, effortDisplayFactor = factor)
+    val digest = buildWeeklyDigest(days)
     if (digest.isEmpty) return
     NoopCard(modifier = modifier) {
         WeeklyDigestContent(digest = digest, compact = true)
@@ -129,12 +126,11 @@ fun WeeklyDigestCard(vm: AppViewModel, modifier: Modifier = Modifier) {
 @Composable
 fun WeeklyDigestScreen(vm: AppViewModel) {
     val days by vm.recentDays.collectAsStateWithLifecycle()
-    val factor = effortDisplayFactor(UnitPrefs.effortScale(LocalContext.current))
     ScreenScaffold(
         title = stringResource(R.string.l10n_weekly_digest_card_week_in_review_66d95a07),
         subtitle = stringResource(R.string.ja_ext_g05_weekly_digest_subtitle),
     ) {
-        val digest = buildWeeklyDigest(days, effortDisplayFactor = factor)
+        val digest = buildWeeklyDigest(days)
         if (digest.isEmpty) {
             DataPendingNote(
                 title = stringResource(R.string.l10n_weekly_digest_card_no_readings_this_week_yet_0745a2df),
@@ -186,10 +182,10 @@ fun WeeklyDigestContent(digest: WeeklyDigest, compact: Boolean = false) {
             )
         }
 
-        // Focal points — the plain-English read, most salient first.
+        // Focal points, most salient first.
         if (digest.focalPoints.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                digest.focalPoints.forEach { FocalRow(it) }
+                digest.focalPoints.forEach { FocalRow(focalText(it, effortScale)) }
             }
         }
 
@@ -212,7 +208,7 @@ fun WeeklyDigestContent(digest: WeeklyDigest, compact: Boolean = false) {
                         color = Palette.textTertiary,
                     )
                 }
-                Text(digest.balance.sentence, style = NoopType.footnote, color = Palette.textTertiary)
+                Text(stringResource(digest.balance.labelRes()), style = NoopType.footnote, color = Palette.textTertiary)
                 Text(
                     stringResource(R.string.l10n_weekly_digest_card_informational_only_not_medical_advice_593feb77),
                     style = NoopType.footnote,
@@ -297,18 +293,19 @@ private fun DeltaChip(s: WeeklyMetricSummary) {
 // MARK: - Formatting
 
 @Composable
-private fun weekRangeLabel(digest: WeeklyDigest): String =
-    stringResource(
+private fun weekRangeLabel(digest: WeeklyDigest): String {
+    val locale = LocalConfiguration.current.locales[0]
+    return stringResource(
         R.string.ja_ext_g05_date_range_sep,
-        shortDate(digest.weekStart),
-        shortDate(digest.weekEnd),
+        shortDate(digest.weekStart, locale),
+        shortDate(digest.weekEnd, locale),
     )
+}
 
 /** Localized compact month+day from "2026-06-08", via the engine's own pure parse. */
-private fun shortDate(ymd: String): String {
+private fun shortDate(ymd: String, locale: Locale): String {
     val p = WeeklyDigestEngine.parseYMD(ymd) ?: return ymd
     return runCatching {
-        val locale = Locale.getDefault()
         val pattern = runCatching {
             android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMd")
         }.getOrNull() ?: "MMM d"
@@ -349,7 +346,7 @@ private fun chipTone(s: WeeklyMetricSummary): Color = when {
     else -> Palette.textTertiary
 }
 
-/** The localized display name for a digest metric; [WeeklyMetric.label] stays English for narration. */
+/** The localized display name for a digest metric. */
 @StringRes
 private fun WeeklyMetric.labelRes(): Int = when (this) {
     WeeklyMetric.CHARGE -> R.string.today_metric_charge
@@ -383,3 +380,73 @@ private fun rowAccessibility(s: WeeklyMetricSummary, effortScale: EffortScale): 
 }
 
 private fun fmt1(x: Double): String = ((x * 10).roundToInt() / 10.0).toString()
+
+@StringRes
+private fun BalanceRead.labelRes(): Int = when (this) {
+    BalanceRead.OVERREACHING -> R.string.weekly_balance_overreaching
+    BalanceRead.BALANCED -> R.string.weekly_balance_balanced
+    BalanceRead.UNDERLOADED -> R.string.weekly_balance_underloaded
+    BalanceRead.INSUFFICIENT -> R.string.weekly_balance_insufficient
+}
+
+@Composable
+private fun focalText(focal: WeeklyFocalPoint, effortScale: EffortScale): String = when (focal) {
+    is WeeklyFocalPoint.Mover -> {
+        val context = LocalContext.current
+        moverText(focal.summary, effortScale) { id, args ->
+            if (args.isEmpty()) context.getString(id) else context.getString(id, *args)
+        }
+    }
+    is WeeklyFocalPoint.Balance -> stringResource(focal.read.labelRes())
+    is WeeklyFocalPoint.SparseCurrentWeek ->
+        pluralStringResource(R.plurals.weekly_sparse_current, focal.days, focal.days)
+    is WeeklyFocalPoint.SparsePreviousWeek ->
+        pluralStringResource(R.plurals.weekly_sparse_previous, focal.days, focal.days)
+    is WeeklyFocalPoint.Steady -> if (focal.restSd == null) stringResource(R.string.weekly_steady)
+    else stringResource(R.string.weekly_steady_rest, fmt1(focal.restSd))
+}
+
+internal fun moverText(
+    summary: WeeklyMetricSummary,
+    effortScale: EffortScale,
+    getString: (Int, Array<out Any>) -> String,
+): String {
+    val factor = if (summary.metric == WeeklyMetric.EFFORT) effortDisplayFactor(effortScale) else 1.0
+    val percent = summary.weekOverWeek.pctChange
+    val magnitude = if (percent != null && abs(percent) >= 1) {
+        "${abs(percent).roundToInt()}%"
+    } else {
+        val unit = when (summary.metric) {
+            WeeklyMetric.RHR -> R.string.today_unit_bpm
+            WeeklyMetric.HRV -> R.string.today_unit_ms
+            else -> R.string.weekly_points
+        }
+        getString(
+            R.string.weekly_value_with_unit,
+            arrayOf(fmt1(abs(summary.wowDelta) * factor), getString(unit, emptyArray())),
+        )
+    }
+    val direction = when {
+        summary.wowDelta > 0 -> R.string.weekly_mover_up
+        summary.wowDelta < 0 -> R.string.weekly_mover_down
+        else -> R.string.weekly_mover_flat
+    }
+    val metric = when (summary.metric) {
+        WeeklyMetric.CHARGE -> R.string.weekly_mover_charge
+        WeeklyMetric.EFFORT -> R.string.weekly_mover_effort
+        WeeklyMetric.REST -> R.string.weekly_mover_rest
+        WeeklyMetric.RHR -> R.string.weekly_mover_rhr
+        WeeklyMetric.HRV -> R.string.weekly_mover_hrv
+    }
+    val sentence = when (summary.wowGoodness) {
+        1 -> R.string.weekly_mover_good
+        -1 -> R.string.weekly_mover_caution
+        else -> R.string.weekly_mover_neutral
+    }
+    return getString(sentence, arrayOf(
+        getString(metric, emptyArray()),
+        getString(direction, arrayOf(magnitude)),
+        (summary.thisWeek.mean * factor).roundToInt(),
+        (summary.weekOverWeek.previous.mean * factor).roundToInt(),
+    ))
+}

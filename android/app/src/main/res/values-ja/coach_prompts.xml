@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="coach_prompt_recovery_trend">今週のリカバリーはどんな傾向ですか？</string>
+    <string name="coach_prompt_today_training">今日のトレーニングはどう組み立てればいいですか？</string>
+    <string name="coach_prompt_analyse_sleep">睡眠を分析してください。</string>
+    <string name="coach_prompt_run_down">最近、疲れが抜けないのはなぜですか？</string>
+    <string name="coach_prompt_active_recovery">今日は軽めに体を動かして回復に専念したいです。何をすればいいですか？</string>
+    <string name="coach_prompt_quality_session">今日は量より質を重視したいです。トレーニングを組んでください。</string>
+    <string name="coach_prompt_push_today">今日は調子が良さそうです。どのくらい負荷をかけてもよいですか？</string>
+    <string name="coach_prompt_hrv_down">HRVが下がっているのはなぜですか？</string>
+    <string name="coach_prompt_poor_sleep">よく眠れませんでした。今日はどう回復すればいいですか？</string>
+    <string name="coach_prompt_high_effort">今日はもう十分に運動しましたか？ もう少し負荷をかけてもいいですか？</string>
+    <string name="coach_prompt_train_or_rest">今日は強度を上げるべきですか、それとも軽めにするべきですか？</string>
+    <string name="coach_prompt_low_hrv">最近HRVが低めなのはなぜですか？</string>
+    <string name="coach_prompt_improve_sleep">どうすれば睡眠を改善できますか？</string>
+    <string name="coach_prompt_more">もう少し詳しく教えてください。</string>
+    <string name="coach_prompt_next">次に何をすればいいですか？</string>
+    <string name="coach_prompt_compare_week">今週の傾向と比べて、今日はどうですか？</string>
+    <string name="coach_prompt_action_plan">具体的な行動プランを教えてください。</string>
+</resources>

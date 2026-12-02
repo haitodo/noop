@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="weekly_balance_overreaching">今週はエフォートがチャージを上回り、負荷が高めでした。回復の遅れに注意しましょう。</string>
+    <string name="weekly_balance_balanced">今週はエフォートとチャージが釣り合い、無理のない負荷でした。</string>
+    <string name="weekly_balance_underloaded">今週はチャージに対してエフォートが低めで、負荷を上げる余裕がありました。</string>
+    <string name="weekly_balance_insufficient">エフォートとチャージのバランスを判断するには、今週のデータがまだ足りません。</string>
+    <string name="weekly_steady">安定した週でした。前週から大きく変化した指標はありません。</string>
+    <string name="weekly_steady_rest">安定した週でした。レストのばらつきは±%1$sポイントで、ほかの指標にも大きな変化はありません。</string>
+    <string name="weekly_points">ポイント</string>
+    <string name="weekly_value_with_unit">%1$s%2$s</string>
+    <string name="weekly_mover_charge">@string/today_metric_charge</string>
+    <string name="weekly_mover_effort">@string/today_metric_effort</string>
+    <string name="weekly_mover_rest">@string/today_metric_rest</string>
+    <string name="weekly_mover_rhr">安静時心拍数</string>
+    <string name="weekly_mover_hrv">@string/today_metric_hrv</string>
+    <string name="weekly_mover_up">%1$s上昇</string>
+    <string name="weekly_mover_down">%1$s低下</string>
+    <string name="weekly_mover_flat">横ばい（%1$s）</string>
+    <string name="weekly_mover_neutral">%1$sは前週比で%2$s（平均は今週%3$d、前週%4$d）。</string>
+    <string name="weekly_mover_good">%1$sは前週比で%2$s（平均は今週%3$d、前週%4$d）。良い兆候です。</string>
+    <string name="weekly_mover_caution">%1$sは前週比で%2$s（平均は今週%3$d、前週%4$d）。変化に注意しましょう。</string>
+    <plurals name="weekly_sparse_current">
+        <item quantity="other">今週はまだ%1$d日分のデータしかないため、前週との比較で傾向を判断するには早すぎます。</item>
+    </plurals>
+    <plurals name="weekly_sparse_previous">
+        <item quantity="other">前週は%1$d日分のデータしかないため、前週比は参考値です。</item>
+    </plurals>
+</resources>

@@ -1,5 +1,9 @@
 package com.noop.ai
 
+import com.noop.R
+import com.noop.testStringLookup
+import java.util.Locale
+
 import com.noop.data.DailyMetric
 import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
@@ -59,13 +63,13 @@ class AiCoachContextTest {
             lightMin = 252.0,    // 4.2h
             efficiency = 0.94,
         )
-        val ctx = coach().buildContext(listOf(withStages))
+        val ctx = coach().buildContext(listOf(withStages), englishCoachText)
         assertTrue("deep", ctx.contains("deep 1.4h"))
         assertTrue("REM", ctx.contains("REM 1.9h"))
         assertTrue("light", ctx.contains("light 4.2h"))
         assertTrue("efficiency", ctx.contains("eff 94%"))
         assertTrue("the prompt must claim what it now sends",
-            AiCoach.DEFAULT_SYSTEM_PROMPT.contains("deep/REM/light"))
+            englishCoachText.systemPrompt("").contains("deep/REM/light"))
     }
 
     /**
@@ -75,8 +79,8 @@ class AiCoachContextTest {
      */
     @Test
     fun anEfficiencyStoredAsAPercentageIsNotMultipliedAgain() {
-        val asFraction = coach().buildContext(listOf(computedRow(june(1)).copy(efficiency = 0.94)))
-        val asPercent = coach().buildContext(listOf(computedRow(june(1)).copy(efficiency = 94.0)))
+        val asFraction = coach().buildContext(listOf(computedRow(june(1)).copy(efficiency = 0.94)), englishCoachText)
+        val asPercent = coach().buildContext(listOf(computedRow(june(1)).copy(efficiency = 94.0)), englishCoachText)
         assertTrue("fraction", asFraction.contains("eff 94%"))
         assertTrue("percentage", asPercent.contains("eff 94%"))
         assertFalse("never multiplied twice", asPercent.contains("9400%"))
@@ -85,7 +89,7 @@ class AiCoachContextTest {
     /** A night with no staging says so, rather than the field vanishing from the line. */
     @Test
     fun anUnstagedNightReportsDashesNotSilence() {
-        val ctx = coach().buildContext(listOf(computedRow(june(1))))
+        val ctx = coach().buildContext(listOf(computedRow(june(1))), englishCoachText)
         assertTrue("deep", ctx.contains("deep -"))
         assertTrue("REM", ctx.contains("REM -"))
         assertTrue("light", ctx.contains("light -"))
@@ -108,7 +112,7 @@ class AiCoachContextTest {
         )
         assertEquals(14, merged.size)
 
-        val ctx = coach().buildContext(merged)
+        val ctx = coach().buildContext(merged, englishCoachText)
 
         // Real figures, exactly as buildContext formats them.
         assertTrue("daily recovery", ctx.contains("charge 67%"))
@@ -137,7 +141,7 @@ class AiCoachContextTest {
             computed = emptyList(),
         )
 
-        val ctx = coach().buildContext(merged)
+        val ctx = coach().buildContext(merged, englishCoachText)
 
         // Sleep is real; everything unrecorded is a dash on every daily line.
         // Repinned for the stage fields (#1817), NOT weakened: still one contiguous line asserting that
@@ -154,4 +158,38 @@ class AiCoachContextTest {
         // Data exists (sleep), so the no-data sentinel is still wrong here.
         assertFalse("no-data sentinel leaked", ctx.contains("No wearable data is available yet"))
     }
+
+    @Test
+    fun japaneseRequestLocalizesInstructionsAndMeasurements() {
+        val text = japaneseCoachText
+        val prompt = text.systemPrompt("")
+        assertTrue(prompt.contains("自然な日本語"))
+        assertTrue(prompt.contains("深い睡眠・レム睡眠・浅い睡眠"))
+        val data = coach().buildContext(listOf(computedRow(june(1))), text)
+        assertTrue(data.contains("チャージ 67%、エフォート 12.3、睡眠時間 7.5時間"))
+        assertTrue(data.contains("深い睡眠 -、レム睡眠 -、浅い睡眠 -"))
+        assertTrue(data.contains("安静時心拍数 52bpm"))
+        assertTrue(coach().buildContext(emptyList(), text).contains("同期されたデータはまだありません"))
+        assertTrue(text(R.string.coach_request_no_consent).contains("生体データの利用を許可していません"))
+        assertTrue(text(R.string.coach_request_brief).contains("今日のコーチングサマリー"))
+        assertEquals("質問：今日の調子は？", text(R.string.coach_request_question, "今日の調子は？"))
+    }
+
+    @Test
+    fun japaneseReplyInstructionAlsoAppliesToCustomPrompts() {
+        val custom = "Reply in English."
+        val prompt = japaneseCoachText.systemPrompt(custom)
+        assertTrue(prompt.startsWith("質問、会話履歴"))
+        assertTrue(prompt.contains(custom))
+        assertTrue(prompt.endsWith(japaneseCoachText(R.string.coach_request_japanese_reply)))
+        assertEquals(custom, englishCoachText.systemPrompt(custom))
+    }
+}
+
+internal val englishCoachText by lazy {
+    CoachRequestText(Locale.ENGLISH, testStringLookup(Locale.ENGLISH, "strings", "coach_request"))
+}
+
+internal val japaneseCoachText by lazy {
+    CoachRequestText(Locale.JAPANESE, testStringLookup(Locale.JAPANESE, "strings", "coach_request"))
 }

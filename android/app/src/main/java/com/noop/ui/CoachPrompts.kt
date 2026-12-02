@@ -1,22 +1,38 @@
 package com.noop.ui
 
-/**
- * The suggested questions offered when a Coach thread is empty (#1862).
- *
- * Extracted from [CoachScreen] so the Today launcher sheet and the full screen offer the SAME four
- * prompts. Swift twin: `CoachPrompts.suggestions`.
- *
- * The strings are unchanged from what the Coach screen already shipped. They are English literals here
- * exactly as they were there — localizing them is a separate change with its own four-locale cost, and
- * doing it inside a launcher PR would bury it.
- */
-object CoachPrompts {
-    val SUGGESTIONS: List<String> = listOf(
-        "How's my recovery trending this week?",
-        "Should I train hard or take it easy today?",
-        "Why might my HRV be low lately?",
-        "How can I improve my sleep?",
+import androidx.annotation.StringRes
+import com.noop.R
+import com.noop.analytics.CoachSuggestions.Prompt
+
+/** Questions shown by the Today launcher and the Coach composer. */
+internal object CoachPrompts {
+    val launcher = listOf(
+        R.string.coach_prompt_recovery_trend,
+        R.string.coach_prompt_train_or_rest,
+        R.string.coach_prompt_low_hrv,
+        R.string.coach_prompt_improve_sleep,
     )
+
+    val followUp = listOf(
+        R.string.coach_prompt_more,
+        R.string.coach_prompt_next,
+        R.string.coach_prompt_compare_week,
+        R.string.coach_prompt_action_plan,
+    )
+
+    @StringRes
+    fun resource(prompt: Prompt): Int = when (prompt) {
+        Prompt.RECOVERY_TREND -> R.string.coach_prompt_recovery_trend
+        Prompt.TODAY_TRAINING -> R.string.coach_prompt_today_training
+        Prompt.ANALYSE_SLEEP -> R.string.coach_prompt_analyse_sleep
+        Prompt.RUN_DOWN -> R.string.coach_prompt_run_down
+        Prompt.ACTIVE_RECOVERY -> R.string.coach_prompt_active_recovery
+        Prompt.QUALITY_SESSION -> R.string.coach_prompt_quality_session
+        Prompt.PUSH_TODAY -> R.string.coach_prompt_push_today
+        Prompt.HRV_DOWN -> R.string.coach_prompt_hrv_down
+        Prompt.POOR_SLEEP -> R.string.coach_prompt_poor_sleep
+        Prompt.HIGH_EFFORT -> R.string.coach_prompt_high_effort
+    }
 }
 
 /**

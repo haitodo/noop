@@ -1,12 +1,17 @@
 package com.noop.ai
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.content.res.Resources
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.noop.data.SecurePrefs
 import com.noop.data.WhoopDatabase
 import com.noop.data.WhoopRepository
+import com.noop.testStringLookup
+import com.noop.ui.NoopPrefs
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -25,11 +30,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, shadows = [CoachSharingTest.TestSecurePrefs::class])
 class CoachSharingTest {
-    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    private val ctx = coachContext(Locale.ENGLISH)
     private val db = Room.inMemoryDatabaseBuilder(ctx, WhoopDatabase::class.java).build()
     private val requests = mutableListOf<JSONObject>()
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -84,6 +90,53 @@ class CoachSharingTest {
             assertEquals(2, messages.length())
             assertTrue(messages.getJSONObject(1).getString("content").contains("Any general advice?"))
             assertFalse(messages.toString().contains("Old private metrics"))
+        }
+    }
+
+    @Test fun japaneseChatAndBriefSendJapaneseInstructionsToTheProvider() = runBlocking {
+        val japanese = coachContext(Locale.JAPAN)
+        val provider = AiProvider.CUSTOM
+        val endpoint = "https://provider.example/v1"
+        AiKeyStore.saveProvider(japanese, provider)
+        AiKeyStore.saveCustomBaseUrl(japanese, endpoint)
+        AiKeyStore.saveCustomConnected(japanese, true)
+        NoopPrefs.setCoachSystemPrompt(japanese, "Reply in Chinese.")
+
+        AiKeyStore.saveConsent(japanese, false)
+        val history = listOf(ChatMsg(role = "user", text = "Any general advice?"))
+        val streamed = StringBuilder()
+        coach.chatStream(japanese, history, provider, "local-model", customBaseUrl = endpoint) {
+            streamed.append(it)
+        }
+        assertEquals("OK", streamed.toString())
+
+        AiKeyStore.saveConsent(japanese, true)
+        assertEquals("OK", coach.generateBrief(japanese, provider, "local-model", true, endpoint))
+
+        val (chat, brief) = requests.map { it.getJSONArray("messages") }
+        for (messages in listOf(chat, brief)) {
+            val instructions = messages.getJSONObject(0).getString("content")
+            assertTrue(instructions.contains("この日本語の指定を優先してください"))
+            assertTrue(instructions.contains("Reply in Chinese."))
+        }
+        assertTrue(chat.getJSONObject(1).getString("content").contains("生体データの利用を許可していません"))
+        assertTrue(chat.getJSONObject(1).getString("content").contains("質問：Any general advice?"))
+        assertTrue(brief.getJSONObject(1).getString("content").contains("今日のコーチングサマリー"))
+    }
+
+    /** This suite uses Android preferences and Room without loading the app's resource package. */
+    @Suppress("DEPRECATION")
+    private fun coachContext(locale: Locale): Context {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val config = Configuration(base.resources.configuration).apply { setLocale(locale) }
+        val lookup = testStringLookup(locale, "strings", "coach_request")
+        val resources = object : Resources(base.assets, base.resources.displayMetrics, config) {
+            override fun getString(id: Int): String = lookup(id, emptyArray())
+
+            override fun getString(id: Int, vararg formatArgs: Any): String = lookup(id, formatArgs)
+        }
+        return object : ContextWrapper(base) {
+            override fun getResources(): Resources = resources
         }
     }
 

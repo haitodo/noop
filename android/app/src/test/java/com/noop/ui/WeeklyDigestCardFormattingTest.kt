@@ -4,10 +4,12 @@ import com.noop.analytics.PeriodComparison
 import com.noop.analytics.SeriesStat
 import com.noop.analytics.WeeklyMetric
 import com.noop.analytics.WeeklyMetricSummary
+import com.noop.testStringLookup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /**
  * Week-in-Review row formatting (#463 residuals). Pins the three display fixes:
@@ -79,11 +81,31 @@ class WeeklyDigestCardFormattingTest {
         assertEquals("—", meanText(s, EffortScale.HUNDRED))
     }
 
-    // ── the engine's Effort display factor for focal sentences ──────────────────
+    // ── Effort scale and localized focal sentences ─────────────────────────────
 
     @Test fun effortDisplayFactorFollowsTheScaleToggle() {
         assertEquals(1.0, effortDisplayFactor(EffortScale.HUNDRED), 0.0)
         assertEquals(UnitFormatter.EFFORT_SCALE_FACTOR, effortDisplayFactor(EffortScale.WHOOP), 0.0)
+    }
+
+    @Test fun japaneseMoverUsesTheSelectedEffortScaleAndKeepsThePercentage() {
+        val effort = summary(WeeklyMetric.EFFORT, 25.0, 7, 35.0, 7)
+        val text = testStringLookup(Locale.JAPANESE, "strings", "weekly_digest")
+        assertEquals(
+            "エフォートは前週比で29%低下（平均は今週5、前週7）。変化に注意しましょう。",
+            moverText(effort, EffortScale.WHOOP, text),
+        )
+        assertTrue(moverText(effort, EffortScale.HUNDRED, text).contains("今週25、前週35"))
+    }
+
+    @Test fun japaneseMoverScalesThePointsFallbackAndLeavesOtherMetricsAlone() {
+        val text = testStringLookup(Locale.JAPANESE, "strings", "weekly_digest")
+        val effort = summary(WeeklyMetric.EFFORT, 10.0, 7, 0.0, 7)
+        assertTrue(moverText(effort, EffortScale.WHOOP, text).contains("2.1ポイント上昇（平均は今週2、前週0）"))
+        val charge = summary(WeeklyMetric.CHARGE, 80.0, 7, 55.0, 7)
+        val line = moverText(charge, EffortScale.HUNDRED, text)
+        assertTrue(line.contains("今週80、前週55"))
+        assertEquals(line, moverText(charge, EffortScale.WHOOP, text))
     }
 
     // ── deltaText: the sub-1% fallback ──────────────────────────────────────────

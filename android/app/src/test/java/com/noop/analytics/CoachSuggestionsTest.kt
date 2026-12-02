@@ -6,13 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Byte-identity pin for the contextual Coach suggestion chips. The same inputs MUST produce the
- * same chip strings as the Swift twin
- * `Packages/StrandAnalytics/Tests/StrandAnalyticsTests/CoachSuggestionsTests.swift`.
- * Cross-platform parity is the contract; if you change a chip string here, change it there in the
- * same PR.
- */
+/** Pins the selected coaching questions and their order for the same data bands as Swift. */
 class CoachSuggestionsTest {
 
     private val fallback = CoachSuggestions.fallback
@@ -47,27 +41,27 @@ class CoachSuggestionsTest {
     @Test fun lowChargeActiveRecoveryChip() {
         val today = metric(day = 10, recovery = 20.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertEquals("Active recovery only today — what should I do?", chips.first())
-        assertEquals("Analyse my sleep", chips.last())
+        assertEquals(CoachSuggestions.Prompt.ACTIVE_RECOVERY, chips.first())
+        assertEquals(CoachSuggestions.Prompt.ANALYSE_SLEEP, chips.last())
         assertTrue(chips.size in 2..4)
     }
 
     @Test fun midChargeQualityOverVolumeChip() {
         val today = metric(day = 10, recovery = 50.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertEquals("Quality over volume today — plan my session", chips.first())
+        assertEquals(CoachSuggestions.Prompt.QUALITY_SESSION, chips.first())
     }
 
     @Test fun highChargeGreenLightChip() {
         val today = metric(day = 10, recovery = 90.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertEquals("Green light — how hard can I push today?", chips.first())
+        assertEquals(CoachSuggestions.Prompt.PUSH_TODAY, chips.first())
     }
 
     @Test fun chargeBoundary34IsMidBand() {
         val today = metric(day = 10, recovery = 34.0)
         assertEquals(
-            "Quality over volume today — plan my session",
+            CoachSuggestions.Prompt.QUALITY_SESSION,
             CoachSuggestions.suggestions(today, emptyList()).first(),
         )
     }
@@ -75,7 +69,7 @@ class CoachSuggestionsTest {
     @Test fun chargeBoundary67IsGreenBand() {
         val today = metric(day = 10, recovery = 67.0)
         assertEquals(
-            "Green light — how hard can I push today?",
+            CoachSuggestions.Prompt.PUSH_TODAY,
             CoachSuggestions.suggestions(today, emptyList()).first(),
         )
     }
@@ -87,14 +81,14 @@ class CoachSuggestionsTest {
         val recent = (1..30).map { metric(day = it, hrv = 60.0) }
         val today = metric(day = 31, recovery = 70.0, hrv = 45.0)
         val chips = CoachSuggestions.suggestions(today, recent)
-        assertTrue(chips.contains("Why is my HRV trending down?"))
+        assertTrue(chips.contains(CoachSuggestions.Prompt.HRV_DOWN))
     }
 
     @Test fun hrvAtBaselineDoesNotAddDownChip() {
         val recent = (1..30).map { metric(day = it, hrv = 60.0) }
         val today = metric(day = 31, recovery = 70.0, hrv = 60.0)
         val chips = CoachSuggestions.suggestions(today, recent)
-        assertFalse(chips.contains("Why is my HRV trending down?"))
+        assertFalse(chips.contains(CoachSuggestions.Prompt.HRV_DOWN))
     }
 
     @Test fun hrvBaselineExcludesToday() {
@@ -103,7 +97,7 @@ class CoachSuggestionsTest {
         val recent = (1..30).map { metric(day = it, hrv = 60.0) } + metric(day = 31, recovery = 70.0, hrv = 45.0)
         val today = metric(day = 31, recovery = 70.0, hrv = 45.0)
         val chips = CoachSuggestions.suggestions(today, recent)
-        assertTrue(chips.contains("Why is my HRV trending down?"))
+        assertTrue(chips.contains(CoachSuggestions.Prompt.HRV_DOWN))
     }
 
     // MARK: - Poor sleep
@@ -111,13 +105,13 @@ class CoachSuggestionsTest {
     @Test fun poorSleepAddsRecoverChip() {
         val today = metric(day = 10, recovery = 70.0, sleepMin = 300.0) // 5h
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertTrue(chips.contains("I slept poorly — how do I recover today?"))
+        assertTrue(chips.contains(CoachSuggestions.Prompt.POOR_SLEEP))
     }
 
     @Test fun sixHoursIsNotPoor() {
         val today = metric(day = 10, recovery = 70.0, sleepMin = 360.0) // exactly 6h
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertFalse(chips.contains("I slept poorly — how do I recover today?"))
+        assertFalse(chips.contains(CoachSuggestions.Prompt.POOR_SLEEP))
     }
 
     // MARK: - High strain
@@ -125,13 +119,13 @@ class CoachSuggestionsTest {
     @Test fun highStrainAddsLoadedChip() {
         val today = metric(day = 10, recovery = 70.0, strain = 70.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertTrue(chips.contains("Have I done enough today, or push more?"))
+        assertTrue(chips.contains(CoachSuggestions.Prompt.HIGH_EFFORT))
     }
 
     @Test fun strainBelowMappedWhoop14DoesNotAddLoadedChip() {
         val today = metric(day = 10, recovery = 70.0, strain = 60.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertFalse(chips.contains("Have I done enough today, or push more?"))
+        assertFalse(chips.contains(CoachSuggestions.Prompt.HIGH_EFFORT))
     }
 
     @Test fun mappedWhoop14IsTheHighStrainBoundary() {
@@ -144,8 +138,8 @@ class CoachSuggestionsTest {
             metric(day = 10, recovery = 70.0, strain = Math.nextDown(boundary)),
             emptyList(),
         )
-        assertTrue(atBoundary.contains("Have I done enough today, or push more?"))
-        assertFalse(belowBoundary.contains("Have I done enough today, or push more?"))
+        assertTrue(atBoundary.contains(CoachSuggestions.Prompt.HIGH_EFFORT))
+        assertFalse(belowBoundary.contains(CoachSuggestions.Prompt.HIGH_EFFORT))
     }
 
     // MARK: - Cap + stable generic
@@ -158,14 +152,14 @@ class CoachSuggestionsTest {
         assertEquals(4, chips.size)
         // The stable generic is appended last; with the cap at 4, it is the 4th element (the 5th
         // candidate, the strain chip, is dropped). Charge is first.
-        assertEquals("Active recovery only today — what should I do?", chips.first())
-        assertEquals("Analyse my sleep", chips.last())
+        assertEquals(CoachSuggestions.Prompt.ACTIVE_RECOVERY, chips.first())
+        assertEquals(CoachSuggestions.Prompt.ANALYSE_SLEEP, chips.last())
     }
 
     @Test fun chargeOnlyYieldsChargeAndGeneric() {
         val today = metric(day = 10, recovery = 90.0)
         val chips = CoachSuggestions.suggestions(today, emptyList())
-        assertEquals(listOf("Green light — how hard can I push today?", "Analyse my sleep"), chips)
+        assertEquals(listOf(CoachSuggestions.Prompt.PUSH_TODAY, CoachSuggestions.Prompt.ANALYSE_SLEEP), chips)
     }
 
     // MARK: - Byte-identity of the fallback list
@@ -173,10 +167,10 @@ class CoachSuggestionsTest {
     @Test fun fallbackListIsCanonical() {
         assertEquals(
             listOf(
-                "How's my recovery trending this week?",
-                "What should today's training look like?",
-                "Analyse my sleep",
-                "Why am I run down?",
+                CoachSuggestions.Prompt.RECOVERY_TREND,
+                CoachSuggestions.Prompt.TODAY_TRAINING,
+                CoachSuggestions.Prompt.ANALYSE_SLEEP,
+                CoachSuggestions.Prompt.RUN_DOWN,
             ),
             fallback,
         )
