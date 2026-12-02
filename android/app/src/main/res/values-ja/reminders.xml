@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reminder_tab">アラート</string>
+    <string name="reminder_wrist">WHOOPの振動で予定をお知らせします。</string>
+    <string name="reminder_requested">前回の振動リクエスト</string>
+    <string name="reminder_missed">前回はWHOOPに接続できず、振動を送れませんでした</string>
+    <string name="reminder_batch">同時刻のリマインド（%1$d件）</string>
+    <string name="reminder_next">次のリマインド</string>
+    <string name="reminder_empty">予定はまだありません。知らせてほしい時間を設定しましょう。</string>
+    <string name="reminder_add">リマインドを追加</string>
+    <string name="reminder_scheduled">予定一覧</string>
+    <string name="reminder_when">%1$s　%2$s</string>
+    <string name="reminder_edit_named">「%1$s」を編集</string>
+    <string name="reminder_delete_named">「%1$s」を削除しますか？</string>
+    <string name="reminder_delete">削除</string>
+    <string name="reminder_edit">リマインドを編集</string>
+    <string name="reminder_delay">今から</string>
+    <string name="reminder_once">日時指定</string>
+    <string name="reminder_daily">毎日</string>
+    <string name="reminder_name">リマインド名（任意）</string>
+    <string name="reminder_default_title">リマインド</string>
+    <string name="reminder_minutes">何分後に通知しますか？</string>
+    <string name="reminder_preset">%1$d分</string>
+    <string name="reminder_future">現在より後の時刻を選んでください。</string>
+    <string name="reminder_delivery">通常は予定時刻にWHOOPとの接続が必要です。保存後、接続中のWHOOP 4.0に次の1回を転送すると、スマホから離れて使えます。</string>
+    <string name="reminder_save">保存</string>
+    <string name="reminder_strap_heading">WHOOP 4.0の本体予約</string>
+    <string name="reminder_strap_help">接続中に次の1回を転送すると、スマホから離れてもWHOOPの内蔵時計で振動できます。</string>
+    <string name="reminder_strap_send">WHOOP 4.0に予約を送る</string>
+    <string name="reminder_strap_release">本体予約を解除</string>
+    <string name="reminder_strap_pending">「%1$s」（%2$s）の予約をリクエストしました。編集・削除するには、同じWHOOPを接続して本体予約を解除してください。</string>
+    <string name="reminder_strap_connect">このリマインドに使うWHOOP 4.0を接続し、ペアリング完了後にもう一度お試しください。</string>
+    <string name="reminder_strap_wake">起床アラームが本体の予約枠を使用しています。このリマインドは予定時刻に接続中のWHOOPで振動します。</string>
+    <string name="reminder_strap_confirm">「%1$s」（%2$s）を転送しますか？ 本体の予約枠は1件で、現在の予約をこの時刻に置き換えます。転送するのは今回の分だけです。日中はファームウェアの動作により振動しない場合があります。</string>
+    <string name="reminder_strap_confirm_release">「%1$s」（%2$s）の本体予約を解除しますか？ NOOPの予定には残り、予定時刻にWHOOPが接続されていれば振動します。</string>
+    <string name="reminder_strap_changed">接続または予約状況が変わりました。次の予定と起床アラームの設定を確認してください。</string>
+    <string name="reminder_strap_due">WHOOP 4.0に予約を送った時刻を過ぎました</string>
+    <string name="reminder_strap_unverified">本体の保存時刻は未確認です。確認するには接続を維持してください。</string>
+    <string name="reminder_strap_matches">WHOOP本体から予約時刻と一致する応答がありました。スマホから離れられます。</string>
+    <string name="reminder_strap_mismatch">WHOOP本体から異なる時刻が返りました。本体予約を解除して、もう一度送信してください。</string>
+</resources>

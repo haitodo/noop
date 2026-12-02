@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reminder_tab">Alerts</string>
+    <string name="reminder_wrist">Schedule a vibration on your WHOOP.</string>
+    <string name="reminder_requested">Vibration requested</string>
+    <string name="reminder_missed">Missed · WHOOP connection unavailable</string>
+    <string name="reminder_batch">Reminders due together (%1$d)</string>
+    <string name="reminder_next">Next reminder</string>
+    <string name="reminder_empty">No reminders scheduled. Choose a time for your first one.</string>
+    <string name="reminder_add">Add reminder</string>
+    <string name="reminder_scheduled">Scheduled reminders</string>
+    <string name="reminder_when">%1$s · %2$s</string>
+    <string name="reminder_edit_named">Edit %1$s</string>
+    <string name="reminder_delete_named">Delete %1$s?</string>
+    <string name="reminder_delete">Delete</string>
+    <string name="reminder_edit">Edit reminder</string>
+    <string name="reminder_delay">In…</string>
+    <string name="reminder_once">Once</string>
+    <string name="reminder_daily">Every day</string>
+    <string name="reminder_name">Name (optional)</string>
+    <string name="reminder_default_title">Reminder</string>
+    <string name="reminder_minutes">Minutes from now</string>
+    <string name="reminder_preset">%1$d min</string>
+    <string name="reminder_future">Choose a time in the future.</string>
+    <string name="reminder_delivery">Reminders use your active WHOOP connection. After saving, you can send the next occurrence to a connected WHOOP 4.0 for offline use.</string>
+    <string name="reminder_save">Save</string>
+    <string name="reminder_strap_heading">WHOOP 4.0 offline reminder</string>
+    <string name="reminder_strap_help">Send the next occurrence while your strap is connected. Its internal clock can trigger the vibration after you disconnect.</string>
+    <string name="reminder_strap_send">Send to WHOOP 4.0</string>
+    <string name="reminder_strap_release">Clear the strap reservation</string>
+    <string name="reminder_strap_pending">Reservation requested for %1$s at %2$s. To edit or delete it, connect the same strap and clear its reservation.</string>
+    <string name="reminder_strap_connect">Connect the paired WHOOP 4.0 for this reminder and try again.</string>
+    <string name="reminder_strap_wake">The strap wake alarm is using the only slot. This reminder will use the connected strap.</string>
+    <string name="reminder_strap_confirm">Send “%1$s” for %2$s? This replaces the time in the strap’s single alarm slot. Only this occurrence is sent. Daytime vibration can vary with the strap firmware.</string>
+    <string name="reminder_strap_confirm_release">Clear the strap reservation for “%1$s” at %2$s? It will remain scheduled in NOOP and will require a connection to vibrate.</string>
+    <string name="reminder_strap_changed">The connection or schedule changed. Check the next reminder and wake alarm before trying again.</string>
+    <string name="reminder_strap_due">Scheduled time passed on WHOOP 4.0</string>
+    <string name="reminder_strap_unverified">Waiting for the strap to report its stored time. Keep it connected to check.</string>
+    <string name="reminder_strap_matches">WHOOP reported the scheduled time. You can now disconnect.</string>
+    <string name="reminder_strap_mismatch">WHOOP reported a different time. Clear the strap reservation and send it again.</string>
+</resources>

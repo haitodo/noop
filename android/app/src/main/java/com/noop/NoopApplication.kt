@@ -125,7 +125,13 @@ class NoopApplication : Application() {
     }
 
     /** Process-wide BLE client. Owns the GATT connection and outlives any single Activity/ViewModel. */
-    val ble: WhoopBleClient by lazy {
+    val ble: WhoopBleClient get() = bleClient.value
+
+    // A scheduled wrist reminder only uses an existing link. A cold broadcast must
+    // not initialize the BLE client or its registry just to discover there is no link.
+    internal fun existingBleClient(): WhoopBleClient? = if (bleClient.isInitialized()) bleClient.value else null
+
+    private val bleClient = lazy {
         val startupId = whoopStartupDeviceId()
         WhoopBleClient(
             applicationContext,

@@ -36,6 +36,10 @@ import com.noop.ble.LiveState
 import com.noop.ble.PuffinExperiment
 import com.noop.ble.WhoopConnectionService
 import com.noop.ble.WhoopModel
+import com.noop.reminder.Reminder
+import com.noop.reminder.ReminderScheduler
+import com.noop.reminder.StrapSlotAction
+import com.noop.reminder.strapSlotAction
 import androidx.health.connect.client.HealthConnectClient
 import com.noop.data.DailyMetric
 import com.noop.data.CycleTrackingStore
@@ -3020,7 +3024,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  The "Strap wake-alarm" (_smartAlarmEnabled) and the "Buzz WHOOP 4/5" companion (_buzzWhoop4Enabled)
      *  both target the ONE firmware slot. Previously each armed/disarmed it independently, so turning one
      *  off disarmed a slot the other still wanted, and whichever ran last won the time. This is now the
-     *  SOLE caller of ble.armStrapAlarm / ble.disableStrapAlarm: it computes each feature's requested wake
+     *  coordinator for wake settings: it computes each feature's requested wake
      *  epoch (null when that feature is off or has no valid firing day) and arms the slot to the EARLIEST
      *  of the two, or disarms when neither wants it.
      *
@@ -3055,6 +3059,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else null
 
         val epochSec = earliestStrapAlarmEpochSec(smartEpoch, buzzEpoch)
+        val reservation = ReminderScheduler.strapReservation(appContext)
+        val action = strapSlotAction(reservation?.strapAddress, ble.connectedPeripheralAddress.value,
+            ble.reminderStrapAddress, epochSec)
+        if (action == StrapSlotAction.PreserveReminder) return
         if (epochSec == null) {
             // Neither feature wants the slot (both off, or the smart set is corrupted), so disarm. Mirrors
             // macOS's disarm-rather-than-arm-a-misleading-time stance.
@@ -3062,6 +3070,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         ble.armStrapAlarm(epochSec)
+        if (action == StrapSlotAction.ReplaceReminderWithWake && reservation != null) {
+            ReminderScheduler.release(appContext, reservation)
+        }
+    }
+
+    internal fun reserveReminderOnStrap(row: Reminder, address: String): Boolean {
+        if (_smartAlarmEnabled.value || _buzzWhoop4Enabled.value || ble.reminderStrapAddress != address) return false
+        if (!ReminderScheduler.reserve(appContext, row, address)) return false
+        val reserved = ReminderScheduler.strapReservation(appContext) ?: return false
+        if (ble.reminderStrapAddress != address) {
+            ReminderScheduler.release(appContext, reserved)
+            return false
+        }
+        ble.armStrapAlarm(reserved.atMillis / 1000)
+        return true
+    }
+
+    internal fun releaseReminderFromStrap(row: Reminder): Boolean {
+        val address = row.strapAddress ?: return false
+        if (ble.reminderStrapAddress != address || ReminderScheduler.strapReservation(appContext) != row) return false
+        ReminderScheduler.release(appContext, row)
+        reconcileStrapAlarm()
+        return true
     }
 
     /** Fire a haptic buzz on the strap (requires a bonded connection). Scheduled cues only; for a

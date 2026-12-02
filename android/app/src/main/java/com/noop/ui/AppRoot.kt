@@ -159,6 +159,7 @@ internal enum class Destination(
 
     // Group: Insight
     Coach("coach", R.string.nav_coach, Icons.Filled.AutoAwesome),
+    Alerts("alerts", R.string.reminder_tab, Icons.Filled.Notifications),
     // Coach settings (#2243), reached ONLY from the strip on the Coach page, so like [CoupledView]
     // it is deliberately absent from every [DrawerGroup]: the drawer groups mirror the iOS More list
     // one-for-one, and the iOS twin hangs off Coach in the same way.
@@ -503,7 +504,7 @@ object BottomBarStyleStore {
 }
 
 /**
- * App shell: a single [Scaffold] with a floating [GlassBottomBar] (Today · Trends · Sleep · Coach · More)
+ * App shell: a single [Scaffold] with a floating [GlassBottomBar] (Today · Trends · Sleep · Coach · Alerts · More)
  * driving one [NavHost], mirroring the iOS RootTabView. There is NO global toolbar and no nav drawer
  * — every screen self-titles via [ScreenScaffold], and the "More" sheet (opened from the bar) reaches
  * every destination in [drawerGroups], so nothing is lost. A single [AppViewModel] is created here and
@@ -702,6 +703,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
                     // A normal push, so Back returns to the conversation (#2243).
                     CoachScreen(onOpenSettings = { nav.navigate(Destination.CoachSettings.route) })
                 }
+                composable(Destination.Alerts.route) { ReminderScreen(viewModel) }
                 composable(Destination.CoachSettings.route) {
                     // The SAME CoachViewModel the conversation is using, not a fresh one.
                     // `viewModel()` resolves against LocalViewModelStoreOwner, which under
@@ -1112,8 +1114,7 @@ private fun MoreRow(dest: Destination, onClick: () -> Unit) {
 /** A single bottom-bar nav slot: the destination it switches to, plus the bar-specific icon/label. */
 internal data class BarTab(val dest: Destination, val icon: ImageVector, @StringRes val labelRes: Int)
 
-/** The nav slots in iOS order: Today · Trends · Sleep · Coach · More.
- *  More is special-cased (it opens the sheet rather than a route), so it is appended at the call site. */
+/** More is appended after the leading and trailing tabs at the call site. */
 internal val barLeadingTabs = listOf(
     BarTab(Destination.Today, Icons.Outlined.GridView, R.string.nav_today),
     // chart.line.uptrend.xyaxis on iOS — the rising-trend glyph, not a flat bar chart.
@@ -1130,6 +1131,7 @@ internal val barTrailingTabs = listOf(
     // glyph iOS uses, and the same one the More row already shows, so the entry a wearer has learned
     // keeps its face when it moves up.
     BarTab(Destination.Coach, Icons.Filled.AutoAwesome, R.string.nav_coach),
+    BarTab(Destination.Alerts, Icons.Filled.Notifications, R.string.reminder_tab),
 )
 
 /**

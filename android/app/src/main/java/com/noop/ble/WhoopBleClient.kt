@@ -6428,6 +6428,7 @@ class WhoopBleClient(
                 // #1706: WHICH strap this arm went to. Without it the export compares this epoch against
                 // a readback that, on a multi-strap install, may have come from a different device.
                 .putString("alarm.lastArmDeviceId", deviceId)
+                .putString("alarm.lastArmAddress", connectedPeripheralAddress.value)
                 .putLong("alarm.lastArmAt", System.currentTimeMillis())
                 .putBoolean("alarm.lastArmConnected", _state.value.connected)
             // #34: live HR at the moment of the arm, purely to test a hypothesis raised on a reporter's
@@ -6449,6 +6450,12 @@ class WhoopBleClient(
      *  guards on. Lets a caller that REPORTS an outcome to the user check first, instead of logging
      *  success for a write that was dropped (#730). Twin of macOS `commandChannelReady`. */
     private val commandChannelReady: Boolean get() = gatt != null && cmdCharacteristic != null
+
+    internal val reminderStrapAddress: String?
+        get() = connectedPeripheralAddress.value?.takeIf {
+            activeDeviceIsWhoop && establishedModel == WhoopModel.WHOOP4 && commandChannelReady &&
+                state.value.connected && state.value.encryptedBond
+        }
 
     /** Clear the strap's firmware alarm. Port of macOS `BLEManager.disableStrapAlarm`. */
     fun disableStrapAlarm() {
